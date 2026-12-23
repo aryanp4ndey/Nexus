@@ -1,0 +1,134 @@
+# NEXUS architecture
+
+**Proposed for v0.1 · Windows 11 x64 · 2026-12-23**
+
+One standard-user Tauri 2 desktop application owns the interface and native functions. A separately managed Ollama service supplies inference. A single Rust crate keeps critical decisions close together and allows testing the core without a running window. Everything here is design intent until verified in [progress](PROGRESS.md).
+
+## Runtime and trust boundaries
+
+```mermaid
+flowchart TD
+    U[User] --> W[Bundled React UI in WebView2]
+    W -->|Typed requests| I[Rust IPC validation]
+    I --> M[Monitor worker]
+    I --> C[Chat coordinator]
+    I --> A[Action broker]
+    I --> H[History and settings]
+    M -->|Read counters| P[Windows APIs and optional NVIDIA NVML]
+    M -->|Latest sample| W
+    C -->|Fixed loopback HTTP| O[Local Ollama]
+    C -->|Scoped response channel| W
+    H --> S[SQLite worker]
+    C --> S
+    A -->|Policy and audit| S
+    A --> D[Native confirmation]
+    U -->|Approve once or deny| D
+    D -->|Decision| A
+    A -->|Validated fixed target| L[Windows launcher]
+```
+
+The webview can request a proposal. Only the Rust broker can authorize and launch. The chat coordinator has no dependency on the launcher. Windows, the installed local inference service and the signed-in OS account are trusted dependencies. A malicious local administrator or a compromised Ollama binary is outside the MVP threat model.
+
+## Decisions
+
+| Choice | Benefit | Cost and mitigation |
+| --- | --- | --- |
+| Tauri 2, Rust MSVC and WebView2 | Reuse Windows rendering and keep native access in Rust | Runtime differences and IPC complexity require real Windows testing |
+| React, strict TypeScript, Vite, Tailwind and Motion | Fast UI iteration with shared tokens and controlled transitions | Avoid a second state framework initially. Profile rerenders during token streams |
+| One crate and one window with two layouts | Shared state, focus and lifecycle with fewer permission boundaries | Resizing and focus restoration need DPI and shortcut tests |
+| Direct Rust HTTP adapter to Ollama | No hosted key, Python runtime or duplicated model manager | The user installs Ollama. Treat version mismatch, missing models and slow starts as normal states |
+| Bundled SQLite with rusqlite | Transactional history, policy and audit in one local file | Synchronous queries need an isolated worker. Bundled SQLite updates ship with app releases |
+| Windows counters and optional NVML | Real data on the assessed hardware without a monitoring service | Vendor-specific GPU coverage. Report unsupported adapters honestly |
+| Rust-owned fixed launch catalog | Small, reviewable privilege surface | New targets require a reviewed release. No free-form shell in v0.1 |
+| Per-user x64 NSIS setup | One artifact and one installation path to validate | Defer MSI, auto-update and additional architectures |
+
+No backend server, cloud account, vector database, scheduler or background Python process is needed for this scope.
+
+## Interface and interaction
+
+Use one resizable window with a compact palette and expanded workspace. Start visible, single-instance. A second start focuses the first window. Register a configurable global shortcut from Rust, initially Ctrl+Alt+Space. Show collisions and offer rebinding. Provide a tray Open and Quit when hiding the window. Keep normal taskbar access until a recovery path exists.
+
+- **Palette** starts around 640 logical pixels wide, clamped to the active work area. Search ranks exact, prefix and substring matches deterministically. Arrow keys move selection, Enter opens a result and Escape backs out. Asking AI is a distinct choice. Text never implicitly launches an app.
+- **Workspace** uses a narrow thread list, a readable central conversation and a collapsible system inspector. At narrow widths open one secondary pane at a time. Keep the composer and Stop control reachable during long responses.
+- **Visual hierarchy** uses neutral graphite surfaces, fine separators, Segoe UI Variable with system fallback, tabular numbers and one cool accent for focus and selection. Use labels and symbols alongside state colors. Prefer aligned rows and shared timelines over repeated tiles. Show sample age, units and model status.
+- **Accessibility** requires visible keyboard focus, meaningful control names, high contrast, 200% scaling and reduced motion. Limit transitions to 120–180 ms for focus and pane changes. Announce generation state changes without reading every token aloud. Restore the previous selection after dialogs.
+
+## Host lifecycle and contract
+
+Initialize storage and migrations, then register shortcuts and start optional providers independently. Render useful offline controls immediately. A failed database opens a degraded system view with recovery guidance. Disable persisted chat and sensitive actions until storage recovers. Never replace an unreadable database silently.
+
+Declare all custom commands via the build manifest and explicitly allow each required command for the local main webview. By default registered application commands can otherwise be broadly available. [Tauri capabilities](https://v2.tauri.app/security/capabilities/)
+
+Use packaged content only in release builds. Restrict CSP to required local assets and Tauri IPC, deny remote navigation and scripts, and keep development origins out of release capabilities. Grant no general shell, SQL, filesystem, HTTP or opener permissions to the webview. Render untrusted text as escaped text. Do not fetch remote images or execute model markup.
+
+Define Serde request and response types in Rust, derive TypeScript bindings with a small generator such as ts-rs and fail CI on drift. Validate ranges, request sizes, catalog IDs, origin and current state at runtime. Serialize timestamps as UTC strings and opaque IDs as strings. Expose safe error codes with retry guidance, never raw OS responses or prompt contents.
+
+| IPC group, proposed v1 | Contract |
+| --- | --- |
+| `get_status`, `set_shortcut`, `set_window_mode` | Read provider states, change a validated chord or switch compact and expanded layouts |
+| `subscribe_metrics`, `unsubscribe_metrics` | One stream per subscriber, timestamped samples with per-field status |
+| `list_models`, `start_chat`, `cancel_chat` | Rust-selected catalog ID, thread, input and optional snapshot reference. Return request-scoped sequence numbers, content deltas and one terminal state |
+| `list_threads`, `read_thread`, `delete_thread` | Bounded pages and a confirmed deletion by ID |
+| `list_apps`, `request_launch`, `set_app_policy`, `list_activity` | Catalog IDs only. Policy is disabled or ask every time. No command accepts an approval boolean |
+
+Use [Tauri channels](https://v2.tauri.app/develop/calling-frontend/) for streams. Drop superseded metric samples, batch chat deltas without losing text and bound queues. On disconnect, cancel streams and discard late messages by request ID. Hiding pauses sampling. Explicit Quit unregisters hotkeys, cancels active work, finalizes incomplete records and closes storage. NEXUS never terminates the user's Ollama service.
+
+## Monitoring and chat
+
+### Sampling
+
+Use a long-lived Rust sampler, initially sysinfo for CPU, memory, disks and network. Resolve the optional NVIDIA library via a trusted system path. Query device utilization and used/total VRAM independently through [NVML](https://docs.nvidia.com/deploy/nvml-api/latest/index.html). Never spawn a command per sample.
+
+Sample CPU, GPU, RAM and network every second while visible. Refresh fixed volume capacity every 30 seconds. Keep at most 60 live samples per series in memory. Compute per-interface receive and transmit bytes per second using monotonic elapsed time. Label the active adapter, skip loopback, reset baselines after sleep, counter rollback or interface change. Show warming up until the second counter reading. Mark stale after three missed intervals. Missing data is distinct from a measured zero.
+
+### Local inference
+
+1. Query version, tags and model details through a Rust HTTP client pinned to `http://127.0.0.1:11434`. Disable proxies and redirects. Offer only installed local completion models, reject remote references and unknown model kinds, and revalidate selection before sending. Never pull models automatically. Loopback alone cannot prove server isolation. See [local-only configuration](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features).
+2. The user selects a thread and sends text. A separate **Attach system snapshot** action previews numeric values, units and observation time. Freeze the approved sample for this turn. Exclude paths, adapter names, usernames, process lists and prior snapshots. Keep the attachment ephemeral. Explain that saved replies may repeat values.
+3. Save the user message and pending response transactionally. Use only the current thread's recent completed turns, a bounded context and reserved output space. Start with 4096 context on the assessed model. Drop oldest full turns first, disclose truncation and reject oversized input with guidance. No cross-thread retrieval.
+4. Permit one active generation. Parse [Ollama chat](https://docs.ollama.com/api/chat) as bounded [NDJSON](https://docs.ollama.com/api/streaming) across arbitrary byte boundaries. Stream visible content only. Ignore tool and thinking fields. Never delegate execution to the model. Show waiting before first content, then streaming. Start with a 3-second connect limit, 120 seconds to first data, 30 seconds of inactivity and a 5-minute total cap. Tune against recorded workloads.
+5. Stop closes the request and suppresses late deltas. Separate cancellation, transport failure, malformed data, premature EOF and successful completion. Persist final or partial text with explicit state. Never auto-retry a generation. Recovery marks abandoned pending responses interrupted.
+
+The model may continue computing briefly after a client disconnect. Test cancellation at the interface and service separately.
+
+## Permissions and execution
+
+The initial catalog contains Notepad and Calculator if the corresponding system targets resolve. A successful spawn means Windows accepted process creation. It does not prove the target stayed open. Opening an installed app can restore previous content. Name the target explicitly before launch.
+
+1. Accept only a user-selected catalog ID. Allow one pending request globally and rate-limit repeat prompts. Resolve a fixed absolute target under the OS-provided system directory. Refuse unexpected paths, missing files or disabled IDs. Use no PATH search, arguments, user-controlled working directories, elevation or shell interpolation.
+2. Allocate an opaque host request ID. Record the request or policy rejection. Display a native dialog owned by Rust with target name, resolved path, action and origin. Deny by default on close, timeout after 30 seconds or window loss. No reusable grants.
+3. Bind a native approval to this request, target and originating window. Consume once under a lock. Revalidate expiry, policy and target immediately before dispatch. Serialize policy changes with dispatch. Never hold a database transaction open during a user prompt.
+4. Commit an audit event authorizing the attempt before process creation. If that write fails, do nothing and show the storage error. Launch directly once. Record accepted or failed with a sanitized code. Denials, expirations and rejections are visible in Activity when storage is writable.
+5. Process creation cannot be atomic with SQLite. After a crash or failed result write, a committed attempt without a result has **unknown outcome**. Warn the user, block further launches on storage faults and never replay automatically.
+
+Disabling a target takes effect immediately for pending launches. Re-enabling requires native confirmation and restores ask-every-time behavior only. Protect deletion of local history with confirmation as well. Prompt text must be host-generated from trusted values.
+
+## Persistence and privacy
+
+Keep a single SQLite file in the current user's app-local data directory. One bounded worker owns the connection and serializes writes. Enable and verify [foreign keys](https://www.sqlite.org/foreignkeys.html), use parameterized queries, a bounded busy timeout and ordered transactional migrations. Test fresh creation, upgrade and rollback on failure. Refuse newer unsupported schemas. No automatic reset.
+
+| Relation | Key data and rules |
+| --- | --- |
+| `threads` | ID, title, created and last updated UTC. Index recent threads |
+| `messages` | ID, thread FK with cascade, per-thread sequence, role, text, model, status, timestamp. Unique thread and sequence |
+| `app_policy` | Catalog ID, disabled or ask, updated UTC. Unknown IDs denied |
+| `audit_events` | Event ID, request ID, time, source, action, catalog ID, stage and safe result code. Index request and time |
+| `preferences` | Validated keys for window settings, shortcut and selected model. No credentials |
+
+Store conversations until the user deletes them. Label local storage clearly on first use. Deletion removes rows logically and does not assure forensic erasure. Keep audit records separate from chat and append-only via application APIs. Record no raw prompts, model output, full paths, screenshots or access tokens in audit or diagnostic logs. Review retention before public distribution.
+
+SQLite is plaintext within the user's OS profile. The audit trail helps reconstruct actions but cannot resist a user who edits the database directly. Stronger at-rest protection, audit export and tamper resistance need separate designs. No usage telemetry, remote fonts, automatic crash uploads or silent network fallback.
+
+## Failure containment and extensions
+
+| Condition | Behavior |
+| --- | --- |
+| Ollama unavailable, empty catalog or invalid response | Explain which check failed. Offer retry while system, history and palette stay available |
+| GPU unavailable or counters fail | Report the affected field as unavailable, keep other samples live |
+| Shortcut conflict | Preserve the prior binding if possible. Keep tray or taskbar access and offer rebinding |
+| Storage locked, full or incompatible | Report the failing operation. Preserve data, stop write-dependent work and never bypass approval logging |
+| Untrusted text suggests an action | Display inert text only. Any action starts through the independent catalog |
+
+After release, voice input can produce a reviewable draft through a push-to-talk adapter. TTS can consume only a user-selected answer. Screen understanding requires explicit capture selection, preview and separate consent to send to a verified local vision model. Discard image bytes after use. Exclude screen text from authorization.
+
+Opt-in memory would store user-approved facts with provenance and deletion controls. A workflow could store ordered catalog actions with a dry run, per-step approvals and stop-on-failure. A developer terminal would need separate workspace scoping, process isolation and a dedicated threat review. None of these extensions inherits permission through chat.

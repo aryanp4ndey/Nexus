@@ -1,0 +1,42 @@
+# JavaScript and native builds
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+target/
+src-tauri/gen/schemas/
+*.tsbuildinfo
+
+# Test and diagnostic output
+coverage/
+playwright-report/
+test-results/
+*.log
+*.dmp
+*.pdb
+
+# Local data, model weights, credentials and signing material
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.gguf
+*.safetensors
+*.pfx
+*.p12
+*.pem
+*.key
+*.key.pub
+*.privkey
+
+# Machine-specific files
+.vs/
+.idea/
+*.user
+Thumbs.db
+.DS_Store
