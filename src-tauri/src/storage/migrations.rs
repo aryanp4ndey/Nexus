@@ -83,6 +83,44 @@ pub fn recover_interrupted_messages(conn: &Connection) -> Result<usize, StorageE
     .map_err(|e| map_sqlite_error(&e))
 }
 
+/// Idempotently marks any leftover `executing` audit_events without a terminal outcome as `unknown_outcome`.
+pub fn reconcile_incomplete_executions(
+    conn: &Connection,
+    now_utc: &str,
+) -> Result<usize, StorageError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT e.request_id, e.action, e.catalog_id
+             FROM audit_events e
+             WHERE e.stage = 'executing'
+               AND NOT EXISTS (
+                 SELECT 1 FROM audit_events t
+                 WHERE t.request_id = e.request_id
+                   AND t.stage IN ('dispatched', 'completed', 'failed', 'unknown_outcome')
+               );",
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+
+    let rows: Vec<(String, String, Option<String>)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|e| map_sqlite_error(&e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| map_sqlite_error(&e))?;
+
+    let mut count = 0;
+    for (i, (req_id, action, catalog_id)) in rows.into_iter().enumerate() {
+        let id = format!("rec-{}-{i}", req_id);
+        conn.execute(
+            "INSERT INTO audit_events (id, request_id, created_at_utc, source, action, catalog_id, stage, result_code)
+             VALUES (?1, ?2, ?3, 'recovery', ?4, ?5, 'unknown_outcome', 'crash_before_outcome');",
+            rusqlite::params![id, req_id, now_utc, action, catalog_id],
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

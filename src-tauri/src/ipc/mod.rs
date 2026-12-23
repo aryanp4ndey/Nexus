@@ -1,3 +1,7 @@
+use crate::actions::{
+    types::{ActionError, ActionExecutionResult, AppEntry, CatalogId},
+    ActionBroker,
+};
 use crate::chat::{
     types::{
         ChatError, ChatEvent, KeepAliveOption, OllamaStatus, SnapshotPreview, StartChatResponse,
@@ -11,8 +15,8 @@ use crate::monitor::{
 use crate::runtime::{read_status, HostStatus};
 use crate::storage::{
     types::{
-        AuditPage, BackupSummary, PreferenceKey, PreferencesSnapshot, StorageError, StorageStatus,
-        ThreadDetail, ThreadPage,
+        AppPolicyValue, AuditPage, BackupSummary, PreferenceKey, PreferencesSnapshot, StorageError,
+        StorageStatus, ThreadDetail, ThreadPage,
     },
     Storage,
 };
@@ -430,9 +434,11 @@ pub async fn start_chat(
         return Err(ChatError::UnsupportedProtocol);
     }
     let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
     app.state::<ChatEngine>()
         .start_chat(
             Some(storage),
+            Some(broker),
             request.model,
             request.thread_id,
             request.prompt,
@@ -449,6 +455,99 @@ pub fn cancel_chat(app: AppHandle, request: CancelChatRequest) -> Result<(), Cha
         return Err(ChatError::UnsupportedProtocol);
     }
     app.state::<ChatEngine>().cancel_chat(&request.request_id)
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAppPolicyRequest {
+    protocol: u8,
+    catalog_id: CatalogId,
+    policy: AppPolicyValue,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalIdRequest {
+    protocol: u8,
+    proposal_id: String,
+}
+
+#[tauri::command]
+pub async fn list_apps(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<Vec<AppEntry>, ActionError> {
+    if request.protocol != PROTOCOL {
+        return Err(ActionError::UnsupportedProtocol);
+    }
+    let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
+    tauri::async_runtime::spawn_blocking(move || broker.list_apps(&storage))
+        .await
+        .map_err(|_| ActionError::Busy)?
+}
+
+#[tauri::command]
+pub async fn set_app_policy(
+    app: AppHandle,
+    request: SetAppPolicyRequest,
+) -> Result<Vec<AppEntry>, ActionError> {
+    if request.protocol != PROTOCOL {
+        return Err(ActionError::UnsupportedProtocol);
+    }
+    let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        broker.set_policy(&storage, request.catalog_id, request.policy)
+    })
+    .await
+    .map_err(|_| ActionError::Busy)?
+}
+
+#[tauri::command]
+pub async fn request_launch(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: ProposalIdRequest,
+) -> Result<ActionExecutionResult, ActionError> {
+    if request.protocol != PROTOCOL {
+        return Err(ActionError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(ActionError::ConfirmationUnavailable);
+    }
+    let owner_hwnd = window
+        .hwnd()
+        .map(|h| h.0 as isize)
+        .map_err(|_| ActionError::ConfirmationUnavailable)?;
+    let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        broker.request_launch(&storage, &request.proposal_id, owner_hwnd)
+    })
+    .await
+    .map_err(|_| ActionError::Busy)?
+}
+
+#[tauri::command]
+pub async fn deny_proposal(
+    app: AppHandle,
+    request: ProposalIdRequest,
+) -> Result<ActionExecutionResult, ActionError> {
+    if request.protocol != PROTOCOL {
+        return Err(ActionError::UnsupportedProtocol);
+    }
+    let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        broker.deny_proposal(&storage, &request.proposal_id)
+    })
+    .await
+    .map_err(|_| ActionError::Busy)?
 }
 
 #[cfg(test)]
@@ -537,6 +636,10 @@ mod tests {
             "allow-preview-snapshot",
             "allow-start-chat",
             "allow-cancel-chat",
+            "allow-list-apps",
+            "allow-set-app-policy",
+            "allow-request-launch",
+            "allow-deny-proposal",
         ] {
             assert!(!panel["permissions"]
                 .as_array()
@@ -548,6 +651,7 @@ mod tests {
 
     #[test]
     fn bindings_match() {
+        use crate::actions::types::{ActionProposal, ProposalStatus};
         use crate::chat::types::ModelInfo;
         use crate::monitor::types::{
             CpuMetrics, FieldStatus, GpuMetrics, GpuSupportState, MemoryMetrics, MetricsSnapshot,
@@ -610,6 +714,15 @@ mod tests {
             StartChatResponse::decl(),
             StartChatRequest::decl(),
             CancelChatRequest::decl(),
+            CatalogId::decl(),
+            AppPolicyValue::decl(),
+            ActionError::decl(),
+            ProposalStatus::decl(),
+            AppEntry::decl(),
+            ActionProposal::decl(),
+            ActionExecutionResult::decl(),
+            SetAppPolicyRequest::decl(),
+            ProposalIdRequest::decl(),
         ] {
             expected.push_str(&format!("export {binding}\n"));
         }

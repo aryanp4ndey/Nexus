@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M6 assistant workspace complete locally (v0.6.0)** — M2 startup collision retry remains open. M7 has not started.
+**2026-12-23 · M7 controlled computer execution complete locally (v0.7.0)** — M2 startup collision retry and T8 benchmarks remain open. M8 has not started.
 
 ## M0 · Planning and assessment
 
@@ -94,12 +94,23 @@ Implemented [ChatWorkspace.tsx](src/features/chat/ChatWorkspace.tsx), [ThreadLis
 | Packaging (`v0.6.0`) | `pnpm installer` built [NEXUS_0.6.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.6.0_x64-setup.exe) (`3.32 MiB`). SHA-256: `5D339A985FDFCC3CADCF7E306D0A1360C17AF4FE9362BADDD7060ED5D0729948`. `Get-AuthenticodeSignature` returned `NotSigned` |
 | Interactive T6 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.6.0`): `gemma4:12b (Recommended)` selected by default; English, Devanagari Hindi, and Hinglish streamed cleanly with syntax-highlighted Rust copy; `Attach snapshot` previewed sanitized metrics and grounded the reply; **Stop** mid-stream preserved partial `interrupted` response; thread rename, restart persistence, and confirmed **Delete** passed. Measured 5 s **idle** overhead: `0.01%` NEXUS CPU, `183.9 MiB` NEXUS process-tree working set (`nexus.exe` + WebView2), and `117.7 MiB` Ollama working set separately (application-level cold/warm TTFT, active-generation resource usage, and long-response benchmarks remain scheduled for T8) |
 
+## M7 · 2026-12-23 · Controlled computer execution
+
+Implemented `src-tauri/src/actions/` (System32-validated `notepad`/`calculator` catalog with reparse-point checks, `ActionBroker` with `BCryptGenRandom` opaque IDs, 30 s monotonic TTL, single-pending lock, rate limiting, fail-closed `executing` audit ordering, `WindowsLauncher`, and Win32 `NativeConfirmDialog` with 30 s `SetTimer` and owner check), structured AI `propose_app_launch` tool-call validation in `chat/`, idempotent startup `unknown_outcome` reconciliation, per-turn inline `ProposalCard` UI, **Application policies** in **Settings**, and **Persisted audit trail** in **Activity**.
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (7 files, 26 tests, including `ActionProposal` card tests), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (35 unit tests passed, including T7 matrix denials, replay, policy-change race, spawn failure, crash reconciliation, and single-proposal tool validation; 2 manual/live probes ignored) passed |
+| Packaging (`v0.7.0`) | `pnpm installer` built [NEXUS_0.7.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.7.0_x64-setup.exe) (`3.40 MiB`). SHA-256: `7227DF11C713BDC31917F2BD438D54FF4CD7154FD4BA0C52BA797A4494342C05`. `Get-AuthenticodeSignature` returned `NotSigned` |
+| Interactive T7 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.7.0`): `Nexus, Calculator kholo.` proposed `Launch Calculator` without launching; native **Deny** prevented launch; `Nexus, Notepad khol do.` + **Allow once** launched Notepad (`dispatched`); **Disabled** policy in Settings rejected `Open Notepad` without prompting; `What is Calculator used for?` produced text only; **Activity** displayed `proposed`, `denied`, `executing`, `dispatched`, and `policy_update` records; per-turn card scoping verified. **Unverified live UI cases** (covered by automated Rust tests and scheduled for M8 live verification): manual 30 s dialog expiry, live focus-loss cancellation, and approved Calculator dispatch |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
 - Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
-- Next proposed work is M7 fixed app launch catalog, native confirmation prompts, policy, and audit trail. Review the source license and signing strategy before distribution.
+- Next proposed work is M8 integration, visual/keyboard refinement, DPI/reduced-motion/soak checks, and T8 performance benchmarking. Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

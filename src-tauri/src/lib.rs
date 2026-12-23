@@ -1,3 +1,4 @@
+mod actions;
 mod chat;
 mod desktop;
 mod ipc;
@@ -41,6 +42,7 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join("nexus.db");
             app.manage(Arc::new(storage::Storage::open_at(db_path)));
+            app.manage(Arc::new(actions::ActionBroker::new()));
             app.manage(
                 chat::ChatEngine::new().expect("NEXUS could not initialize local AI client"),
             );
@@ -107,7 +109,11 @@ pub fn run() {
             ipc::list_models,
             ipc::preview_snapshot,
             ipc::start_chat,
-            ipc::cancel_chat
+            ipc::cancel_chat,
+            ipc::list_apps,
+            ipc::set_app_policy,
+            ipc::request_launch,
+            ipc::deny_proposal
         ])
         .build(tauri::generate_context!())
         .expect("NEXUS could not start the desktop runtime")

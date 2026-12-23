@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 publish = false
 description = "NEXUS desktop workspace"
@@ -12,7 +12,15 @@ tauri-build = { version = "2.6", features = [] }
 tauri = { version = "2.11", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_UI_WindowsAndMessaging",
+] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }

@@ -65,10 +65,36 @@ export function App() {
   const { refresh } = session
   const mainReady = !!session.host && desktopWindow?.label === 'main'
   const metrics = useMetrics(mainReady)
+  const loadStorage = useCallback(() => {
+    if (desktopWindow?.label !== 'main') return
+    void getStorageStatus()
+      .then((s) => {
+        setStorage(s)
+        if (s.health === 'healthy') {
+          void getPreferences()
+            .then((prefs) => {
+              setReduced(prefs.reducedMotion)
+              setSavedModel(prefs.selectedModel)
+            })
+            .catch(() => {})
+          void listAudit(50, 0)
+            .then((p) => setAuditEvents(p.events))
+            .catch(() => {})
+        }
+      })
+      .catch(() => {
+        setStorage({
+          health: 'degraded',
+          schemaVersion: 0,
+          detail: 'Could not reach local database.',
+        })
+      })
+  }, [])
   const chat = useChat({
     hostReady: mainReady,
     storageHealth: storage?.health ?? null,
     savedModel,
+    onAuditChanged: loadStorage,
   })
   const [desktop, setDesktop] = useState<DesktopStatus>()
   const dispatch = useRef<(action: PaletteAction) => void>(() => {})
@@ -103,31 +129,6 @@ export function App() {
       }
     }
   }, [small, refresh])
-  const loadStorage = useCallback(() => {
-    if (desktopWindow?.label !== 'main') return
-    void getStorageStatus()
-      .then((s) => {
-        setStorage(s)
-        if (s.health === 'healthy') {
-          void getPreferences()
-            .then((prefs) => {
-              setReduced(prefs.reducedMotion)
-              setSavedModel(prefs.selectedModel)
-            })
-            .catch(() => {})
-          void listAudit(50, 0)
-            .then((p) => setAuditEvents(p.events))
-            .catch(() => {})
-        }
-      })
-      .catch(() => {
-        setStorage({
-          health: 'degraded',
-          schemaVersion: 0,
-          detail: 'Could not reach local database.',
-        })
-      })
-  }, [])
   useEffect(() => {
     if (desktopWindow?.label !== 'main') return
     void connectWorkspace((action) => dispatch.current(action))

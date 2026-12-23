@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauri } from '@tauri-apps/api/core'
 import { cancelChat, listModels, previewSnapshot, startChat } from '../../shared/ipc/chat'
+import { denyProposal as denyProposalIpc, requestLaunch } from '../../shared/ipc/actions'
 import {
   deleteThread as deleteThreadIpc,
   listThreads as listThreadsIpc,
@@ -9,6 +10,7 @@ import {
   setPreference,
 } from '../../shared/ipc/storage'
 import type {
+  ActionProposal,
   ChatEvent,
   KeepAliveOption,
   MessageRecord,
@@ -18,6 +20,7 @@ import type {
   ThreadSummary,
 } from '../../shared/ipc/bindings'
 
+export type UiProposal = ActionProposal & { messageId?: string | undefined }
 export const RECOMMENDED_MODEL = 'gemma4:12b'
 const NEW_DRAFT_KEY = '__new__'
 
@@ -34,14 +37,17 @@ export function useChat({
   hostReady,
   storageHealth,
   savedModel,
+  onAuditChanged,
 }: {
   hostReady: boolean
   storageHealth: StorageHealth | null
   savedModel: string | null
+  onAuditChanged?: () => void
 }) {
   const [threads, setThreads] = useState<ThreadSummary[]>([])
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
   const [messagesByThread, setMessagesByThread] = useState<Record<string, MessageRecord[]>>({})
+  const [proposalsByThread, setProposalsByThread] = useState<Record<string, UiProposal[]>>({})
   const [drafts, setDrafts] = useState<Record<string, string>>({})
   const [activeGen, setActiveGen] = useState<ActiveGeneration | null>(null)
   const [ollama, setOllama] = useState<OllamaStatus | null>(null)
@@ -55,6 +61,7 @@ export function useChat({
   const sendingRef = useRef(false)
   const activeReqIdRef = useRef<string | null>(null)
   const activeThreadRef = useRef<string | null>(null)
+  const reqToMsgRef = useRef<Record<string, string>>({})
   const lastSeqRef = useRef<number>(0)
   const pendingEventsRef = useRef<ChatEvent[]>([])
 
@@ -203,6 +210,7 @@ export function useChat({
       switch (ev.type) {
         case 'started': {
           activeThreadRef.current = ev.threadId
+          reqToMsgRef.current[ev.requestId] = ev.assistantMessageId
           setActiveThreadId((prev) => prev ?? ev.threadId)
           setActiveGen((prev) =>
             prev
@@ -227,6 +235,17 @@ export function useChat({
           )
           break
         }
+        case 'action_proposal': {
+          const tid = ev.proposal.threadId
+          const msgId = reqToMsgRef.current[ev.requestId]
+          setProposalsByThread((prev) => {
+            const list = prev[tid] ?? []
+            if (list.some((p) => p.proposalId === ev.proposal.proposalId)) return prev
+            return { ...prev, [tid]: [...list, { ...ev.proposal, messageId: msgId }] }
+          })
+          onAuditChanged?.()
+          break
+        }
         case 'completed':
         case 'cancelled':
         case 'failed': {
@@ -249,7 +268,7 @@ export function useChat({
         }
       }
     },
-    [refreshThreads],
+    [onAuditChanged, refreshThreads],
   )
 
   const send = useCallback(async () => {
@@ -344,13 +363,68 @@ export function useChat({
     await cancelChat(reqId).catch(() => {})
   }, [activeGen?.requestId])
 
+  const updateProposalStatus = useCallback(
+    (threadId: string, proposalId: string, status: ActionProposal['status']) => {
+      setProposalsByThread((prev) => ({
+        ...prev,
+        [threadId]: (prev[threadId] ?? []).map((p) =>
+          p.proposalId === proposalId ? { ...p, status } : p,
+        ),
+      }))
+    },
+    [],
+  )
+
+  const approveProposal = useCallback(
+    async (proposal: ActionProposal) => {
+      setError(null)
+      updateProposalStatus(proposal.threadId, proposal.proposalId, 'executing')
+      try {
+        const res = await requestLaunch(proposal.proposalId)
+        updateProposalStatus(proposal.threadId, proposal.proposalId, res.status)
+      } catch (e) {
+        const code = String(e)
+        const nextStatus: ActionProposal['status'] =
+          code === 'proposal_expired'
+            ? 'expired'
+            : code === 'denied' || code === 'disabled' || code === 'confirmation_unavailable'
+              ? 'denied'
+              : code === 'audit_uncertain'
+                ? 'unknown_outcome'
+                : 'failed'
+        updateProposalStatus(proposal.threadId, proposal.proposalId, nextStatus)
+        setError(`Action not executed (${code}).`)
+      } finally {
+        onAuditChanged?.()
+      }
+    },
+    [onAuditChanged, updateProposalStatus],
+  )
+
+  const denyProposal = useCallback(
+    async (proposal: ActionProposal) => {
+      setError(null)
+      try {
+        const res = await denyProposalIpc(proposal.proposalId)
+        updateProposalStatus(proposal.threadId, proposal.proposalId, res.status)
+      } catch (e) {
+        setError(`Could not deny proposal (${String(e)}).`)
+      } finally {
+        onAuditChanged?.()
+      }
+    },
+    [onAuditChanged, updateProposalStatus],
+  )
+
   const currentDraft = drafts[activeThreadId ?? NEW_DRAFT_KEY] ?? ''
   const currentMessages = activeThreadId ? (messagesByThread[activeThreadId] ?? []) : []
+  const currentProposals = activeThreadId ? (proposalsByThread[activeThreadId] ?? []) : []
 
   return {
     threads,
     activeThreadId,
     currentMessages,
+    currentProposals,
     currentDraft,
     activeGen,
     ollama,
@@ -372,6 +446,8 @@ export function useChat({
     deleteThread,
     send,
     stop,
+    approveProposal,
+    denyProposal,
   }
 }
 

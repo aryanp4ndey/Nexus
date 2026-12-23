@@ -1,3 +1,4 @@
+use crate::actions::types::ActionProposal;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +62,7 @@ pub struct ModelInfo {
     pub parameter_size: Option<String>,
     pub quantization: Option<String>,
     pub supports_thinking: bool,
+    pub supports_tools: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -92,6 +94,11 @@ pub enum ChatEvent {
         #[cfg_attr(test, ts(type = "number"))]
         seq: u64,
         text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ActionProposal {
+        request_id: String,
+        proposal: ActionProposal,
     },
     #[serde(rename_all = "camelCase")]
     Completed {

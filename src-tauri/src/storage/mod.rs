@@ -3,8 +3,8 @@ pub mod repositories;
 pub mod types;
 
 use migrations::{
-    apply_migrations, check_integrity, map_sqlite_error, recover_interrupted_messages,
-    CURRENT_SCHEMA_VERSION,
+    apply_migrations, check_integrity, map_sqlite_error, reconcile_incomplete_executions,
+    recover_interrupted_messages, CURRENT_SCHEMA_VERSION,
 };
 use rusqlite::{backup::Backup, Connection, OpenFlags};
 use std::{
@@ -19,8 +19,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use types::{
-    AuditEventRecord, AuditPage, BackupSummary, MessageStatus, PreferenceKey, PreferencesSnapshot,
-    StorageError, StorageHealth, StorageStatus, ThreadDetail, ThreadPage, ThreadSummary,
+    AppPolicyValue, AuditEventRecord, AuditPage, BackupSummary, MessageStatus, PreferenceKey,
+    PreferencesSnapshot, StorageError, StorageHealth, StorageStatus, ThreadDetail, ThreadPage,
+    ThreadSummary,
 };
 
 const QUEUE_CAPACITY: usize = 64;
@@ -79,6 +80,15 @@ enum Command {
         message_id: String,
         content: String,
         status: MessageStatus,
+        reply: SyncSender<Result<(), StorageError>>,
+    },
+    GetAppPolicy {
+        catalog_id: String,
+        reply: SyncSender<Result<AppPolicyValue, StorageError>>,
+    },
+    SetAppPolicy {
+        catalog_id: String,
+        policy: AppPolicyValue,
         reply: SyncSender<Result<(), StorageError>>,
     },
     Shutdown,
@@ -226,6 +236,27 @@ impl Storage {
         })
     }
 
+    pub fn get_app_policy(&self, catalog_id: &str) -> Result<AppPolicyValue, StorageError> {
+        let id = catalog_id.to_owned();
+        self.call(|reply| Command::GetAppPolicy {
+            catalog_id: id,
+            reply,
+        })
+    }
+
+    pub fn set_app_policy(
+        &self,
+        catalog_id: &str,
+        policy: AppPolicyValue,
+    ) -> Result<(), StorageError> {
+        let id = catalog_id.to_owned();
+        self.call(|reply| Command::SetAppPolicy {
+            catalog_id: id,
+            policy,
+            reply,
+        })
+    }
+
     pub fn shutdown(&self) -> Result<(), StorageError> {
         self.accepting.store(false, Ordering::Release);
         let _ = self.sender.send(Command::Shutdown);
@@ -328,6 +359,7 @@ fn open_connection(db_path: &Path) -> DbState {
         check_integrity(&conn)?;
         let version = apply_migrations(&mut conn)?;
         let _ = recover_interrupted_messages(&conn)?;
+        let _ = reconcile_incomplete_executions(&conn, &utc_now())?;
         Ok(version)
     })() {
         let (health, detail) = match err {
@@ -573,6 +605,21 @@ fn worker_main(db_path: PathBuf, receiver: mpsc::Receiver<Command>) {
             } => {
                 let res = require_conn(&mut state).and_then(|conn| {
                     repositories::update_chat_message(conn, &message_id, &content, status)
+                });
+                let _ = reply.send(res);
+            }
+            Command::GetAppPolicy { catalog_id, reply } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::get_app_policy(conn, &catalog_id));
+                let _ = reply.send(res);
+            }
+            Command::SetAppPolicy {
+                catalog_id,
+                policy,
+                reply,
+            } => {
+                let res = require_conn(&mut state).and_then(|conn| {
+                    repositories::set_app_policy(conn, &catalog_id, policy, &utc_now())
                 });
                 let _ = reply.send(res);
             }

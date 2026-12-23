@@ -61,8 +61,11 @@ export function ChatWorkspace({
         ) : (
           <MessageList
             messages={chat.currentMessages}
+            proposals={chat.currentProposals}
             activeGen={chat.activeGen}
             isCurrentThreadGenerating={isCurrentGenerating}
+            onApproveProposal={(p) => void chat.approveProposal(p)}
+            onDenyProposal={(p) => void chat.denyProposal(p)}
           />
         )}
         <Composer

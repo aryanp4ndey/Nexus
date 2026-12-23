@@ -4,10 +4,11 @@ pub mod stream;
 pub mod types;
 
 use crate::{
+    actions::{types::CatalogId, ActionBroker},
     monitor::Monitor,
     storage::{types::MessageStatus, Storage},
 };
-use ollama::{ChatOptions, ChatRequestBody, OllamaClient};
+use ollama::{propose_app_launch_tools, ChatOptions, ChatRequestBody, OllamaClient};
 use prompt::{
     build_context, build_snapshot_preview, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
     DEFAULT_TEMPERATURE,
@@ -99,6 +100,7 @@ impl ChatEngine {
     pub async fn start_chat(
         &self,
         storage: Option<Arc<Storage>>,
+        broker: Option<Arc<ActionBroker>>,
         model: String,
         thread_id: Option<String>,
         prompt: String,
@@ -205,6 +207,7 @@ impl ChatEngine {
                     .as_ollama_str()
                     .to_owned(),
             ),
+            tools: model_info.supports_tools.then(propose_app_launch_tools),
             options: ChatOptions {
                 num_ctx: DEFAULT_NUM_CTX,
                 num_predict: DEFAULT_NUM_PREDICT,
@@ -214,7 +217,7 @@ impl ChatEngine {
 
         let _ = channel.send(ChatEvent::Started {
             request_id: req_id.clone(),
-            thread_id: tid,
+            thread_id: tid.clone(),
             user_message_id: user_msg_id,
             assistant_message_id: assistant_msg_id.clone(),
             truncated_turns: built.truncated_turns,
@@ -229,6 +232,8 @@ impl ChatEngine {
                 client,
                 active,
                 storage,
+                broker,
+                tid,
                 req_clone,
                 assistant_msg_id,
                 body,
@@ -267,6 +272,8 @@ async fn run_generation(
     client: Arc<OllamaClient>,
     active: Arc<Mutex<Option<ActiveGeneration>>>,
     storage: Option<Arc<Storage>>,
+    broker: Option<Arc<ActionBroker>>,
+    thread_id: String,
     request_id: String,
     assistant_message_id: String,
     body: ChatRequestBody,
@@ -276,6 +283,8 @@ async fn run_generation(
     let outcome = stream_loop(
         &client,
         &storage,
+        &broker,
+        &thread_id,
         &request_id,
         &assistant_message_id,
         &body,
@@ -309,6 +318,8 @@ enum StreamStop {
 async fn stream_loop(
     client: &OllamaClient,
     storage: &Option<Arc<Storage>>,
+    broker: &Option<Arc<ActionBroker>>,
+    thread_id: &str,
     request_id: &str,
     assistant_message_id: &str,
     body: &ChatRequestBody,
@@ -412,6 +423,30 @@ async fn stream_loop(
                         break;
                     }
                 }
+                ParsedFrame::ToolCalls(calls) => {
+                    if let (Some(store), Some(act)) = (storage, broker) {
+                        if let Some(cid) = validate_single_proposal(&calls) {
+                            if let Ok(proposal) = act.register_proposal(
+                                store,
+                                cid,
+                                thread_id,
+                                request_id,
+                                "assistant",
+                            ) {
+                                if accumulated.is_empty() {
+                                    accumulated = format!(
+                                        "Proposed launching {} (awaiting your explicit authorization).",
+                                        cid.display_name()
+                                    );
+                                }
+                                let _ = channel.send(ChatEvent::ActionProposal {
+                                    request_id: request_id.to_owned(),
+                                    proposal,
+                                });
+                            }
+                        }
+                    }
+                }
                 ParsedFrame::Done {
                     prompt_tokens,
                     eval_tokens,
@@ -492,6 +527,22 @@ async fn stream_loop(
             }
         }
     }
+}
+
+fn validate_single_proposal(calls: &[stream::RawToolCall]) -> Option<CatalogId> {
+    if calls.len() != 1 {
+        return None;
+    }
+    let func = calls[0].function.as_ref()?;
+    if func.name.as_deref() != Some("propose_app_launch") {
+        return None;
+    }
+    let obj = func.arguments.as_ref()?.as_object()?;
+    if obj.len() != 1 {
+        return None;
+    }
+    let cid_str = obj.get("catalog_id")?.as_str()?;
+    CatalogId::parse(cid_str)
 }
 
 fn finalize_db(
@@ -648,6 +699,7 @@ mod tests {
                 stream: true,
                 think: Some(false),
                 keep_alive: None,
+                tools: None,
                 options: ChatOptions {
                     num_ctx: 4096,
                     num_predict: 128,
@@ -659,6 +711,8 @@ mod tests {
             let term = stream_loop(
                 &client,
                 &Some(Arc::clone(&storage)),
+                &None,
+                "t1",
                 "req-1",
                 "a1",
                 &body,
@@ -693,6 +747,8 @@ mod tests {
             let term2 = stream_loop(
                 &client,
                 &Some(Arc::clone(&storage)),
+                &None,
+                "t1",
                 "req-2",
                 "a2",
                 &body,
@@ -714,6 +770,8 @@ mod tests {
             let term3 = stream_loop(
                 &client,
                 &Some(Arc::clone(&storage)),
+                &None,
+                "t1",
                 "req-3",
                 "a1",
                 &body,
@@ -751,6 +809,7 @@ mod tests {
                 stream: true,
                 think: Some(false),
                 keep_alive: Some("5m".into()),
+                tools: None,
                 options: ChatOptions {
                     num_ctx: 4096,
                     num_predict: 32,
@@ -764,5 +823,41 @@ mod tests {
             }
             assert!(res.is_ok());
         });
+    }
+
+    #[test]
+    fn validates_single_action_proposal_and_rejects_chained_or_unknown_tools() {
+        use stream::{RawToolCall, RawToolFunction};
+        let valid = vec![RawToolCall {
+            function: Some(RawToolFunction {
+                name: Some("propose_app_launch".into()),
+                arguments: Some(serde_json::json!({ "catalog_id": "calculator" })),
+            }),
+        }];
+        assert_eq!(
+            validate_single_proposal(&valid),
+            Some(CatalogId::Calculator)
+        );
+
+        // Chained multi-tool calls rejected.
+        let chained = vec![valid[0].clone(), valid[0].clone()];
+        assert_eq!(validate_single_proposal(&chained), None);
+
+        // Unknown tool or extra args or invalid catalog ID rejected.
+        let unknown = vec![RawToolCall {
+            function: Some(RawToolFunction {
+                name: Some("run_powershell".into()),
+                arguments: Some(serde_json::json!({ "catalog_id": "calculator" })),
+            }),
+        }];
+        assert_eq!(validate_single_proposal(&unknown), None);
+
+        let extra_arg = vec![RawToolCall {
+            function: Some(RawToolFunction {
+                name: Some("propose_app_launch".into()),
+                arguments: Some(serde_json::json!({ "catalog_id": "notepad", "args": "/c dir" })),
+            }),
+        }];
+        assert_eq!(validate_single_proposal(&extra_arg), None);
     }
 }

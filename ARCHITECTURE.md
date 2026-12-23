@@ -2,11 +2,17 @@
 
 **Approved MVP design · Windows 11 x64 · 2026-12-23**
 
-## Assistant workspace, local AI, persistence, monitoring, palette and desktop foundation in v0.6.0
+## Controlled execution, workspace, AI, persistence, monitoring and palette in v0.7.0
 
-The M1–M6 implementation delivers the complete interactive desktop assistant: `main` workspace window with [ChatWorkspace.tsx](src/features/chat/ChatWorkspace.tsx), dedicated floating `palette` window, single-instance focus recovery, configurable global shortcut, system tray, live system monitoring (`src-tauri/src/monitor/`), SQLite persistence (`src-tauri/src/storage/`), and the local Ollama AI engine (`src-tauri/src/chat/`). The M7 action broker is not implemented yet.
+The M1–M7 implementation delivers the complete interactive MVP desktop assistant: `main` workspace window with [ChatWorkspace.tsx](src/features/chat/ChatWorkspace.tsx), dedicated floating `palette` window, single-instance focus recovery, configurable global shortcut, system tray, live system monitoring (`src-tauri/src/monitor/`), SQLite persistence (`src-tauri/src/storage/`), local Ollama AI engine (`src-tauri/src/chat/`), and controlled computer execution (`src-tauri/src/actions/`).
 
-IPC commands (`protocol: 1`) include host status, desktop/palette controls, live metrics streaming (`subscribe_metrics`, `unsubscribe_metrics`), storage operations (`get_storage_status`, `get_preferences`, `set_preference`, `list_audit`, `list_threads`, `read_thread`, `delete_thread`, `rename_thread`, `create_backup`, `restore_backup`), and local AI commands (`list_models`, `preview_snapshot`, `start_chat`, `cancel_chat`). Rust denies unknown request fields and unsupported protocol versions. The Rust suite compares generated ts-rs declarations with [bindings.ts](src/shared/ipc/bindings.ts) and verifies capability isolation between `main` ([desktop.json](src-tauri/capabilities/desktop.json)) and `palette` ([palette.json](src-tauri/capabilities/palette.json)).
+IPC commands (`protocol: 1`) include host status, desktop/palette controls, live metrics streaming, storage operations, local AI commands, and action-broker commands (`list_apps`, `set_app_policy`, `request_launch`, `deny_proposal`). Rust denies unknown request fields and unsupported protocol versions. The Rust suite compares generated ts-rs declarations with [bindings.ts](src/shared/ipc/bindings.ts) and verifies capability isolation between `main` ([desktop.json](src-tauri/capabilities/desktop.json)) and `palette` ([palette.json](src-tauri/capabilities/palette.json)).
+
+### Controlled execution subsystem (`src-tauri/src/actions/`)
+
+- **Catalog & trusted resolution**: [catalog.rs](src-tauri/src/actions/catalog.rs) restricts targets to `notepad` and `calculator`, resolving exclusively via `GetSystemDirectoryW`, rejecting reparse points (`FILE_ATTRIBUTE_REPARSE_POINT`), canonicalizing within System32, and revalidating immediately before dispatch.
+- **Untrusted AI proposals**: [chat/mod.rs](src-tauri/src/chat/mod.rs) enables Ollama `propose_app_launch` tool calling only when `supports_tools` is true, validates a single `catalog_id` in `["notepad", "calculator"]` with no extra arguments, rejects chained multi-tool calls, and never executes Markdown or text.
+- **Broker, Win32 confirmation & fail-closed audit**: [actions/mod.rs](src-tauri/src/actions/mod.rs) and [confirm.rs](src-tauri/src/actions/confirm.rs) generate CSPRNG opaque IDs (`BCryptGenRandom`), enforce a 30-second monotonic TTL, single global pending prompt, and 2-second rate limit, and show a Rust-owned Win32 confirmation dialog (`Allow once` / `Deny`, 30 s `SetTimer`, owner visibility check). Pre-dispatch `executing` audit intent is committed to SQLite before `WindowsLauncher` spawns the process; post-dispatch audit failures block further launches (`AuditUncertain`); and startup `reconcile_incomplete_executions` idempotently marks leftover `executing` records as `unknown_outcome` without replay.
 
 ### Assistant workspace (`src/features/chat/`)
 

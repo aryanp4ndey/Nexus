@@ -5,10 +5,22 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_TOTAL_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_OUTPUT_CHARS: usize = 64_000;
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RawToolCall {
+    pub function: Option<RawToolFunction>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct RawToolFunction {
+    pub name: Option<String>,
+    pub arguments: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawStreamMessage {
     content: Option<String>,
-    // Deliberately ignore `thinking` and `tool_calls` fields.
+    tool_calls: Option<Vec<RawToolCall>>,
+    // Deliberately ignore `thinking`.
 }
 
 #[derive(Debug, Deserialize)]
@@ -24,6 +36,7 @@ struct RawStreamFrame {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParsedFrame {
     Delta(String),
+    ToolCalls(Vec<RawToolCall>),
     Done {
         prompt_tokens: Option<u32>,
         eval_tokens: Option<u32>,
@@ -83,6 +96,13 @@ impl NdjsonParser {
                             return Err(ChatError::MalformedStream);
                         }
                         frames.push(ParsedFrame::Delta(content));
+                    }
+                }
+                if let Some(calls) = msg.tool_calls {
+                    let valid: Vec<RawToolCall> =
+                        calls.into_iter().filter(|c| c.function.is_some()).collect();
+                    if !valid.is_empty() {
+                        frames.push(ParsedFrame::ToolCalls(valid));
                     }
                 }
             }

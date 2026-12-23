@@ -1,9 +1,17 @@
-import { useState } from 'react'
-import { Database, ListChecks, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AppWindow, Database, ListChecks, ShieldCheck, SlidersHorizontal } from 'lucide-react'
+import { isTauri } from '@tauri-apps/api/core'
 import type { Session } from '../../app/useSession'
 import { ShortcutEditor } from './ShortcutEditor'
 import { createBackup } from '../../shared/ipc/storage'
-import type { AuditEventRecord, ShortcutStatus, StorageStatus } from '../../shared/ipc/bindings'
+import { listApps, setAppPolicy } from '../../shared/ipc/actions'
+import type {
+  AppEntry,
+  AppPolicyValue,
+  AuditEventRecord,
+  ShortcutStatus,
+  StorageStatus,
+} from '../../shared/ipc/bindings'
 
 export function Activity({
   events,
@@ -71,6 +79,27 @@ export function Settings({
   const { diagnostic, verify, host } = session
   const [backupMessage, setBackupMessage] = useState('')
   const [backingUp, setBackingUp] = useState(false)
+  const [apps, setApps] = useState<AppEntry[]>([])
+  const [policyMsg, setPolicyMsg] = useState('')
+
+  useEffect(() => {
+    if (!isTauri() || storage?.health !== 'healthy') return
+    void listApps()
+      .then(setApps)
+      .catch(() => {})
+  }, [storage?.health])
+
+  async function changePolicy(entry: AppEntry, policy: AppPolicyValue) {
+    setPolicyMsg('')
+    try {
+      const updated = await setAppPolicy(entry.id, policy)
+      setApps(updated)
+      setPolicyMsg(`${entry.name} set to ${policy === 'ask' ? 'Ask every time' : 'Disabled'}.`)
+      onReloadStorage?.()
+    } catch {
+      setPolicyMsg(`Could not update ${entry.name} policy.`)
+    }
+  }
 
   async function runBackup() {
     setBackingUp(true)
@@ -147,6 +176,34 @@ export function Settings({
           storage?.detail ||
           'Stored unencrypted in your local Windows user profile. Backups use SQLite online backup.'}
       </p>
+      <h3>
+        <AppWindow />
+        Application policies
+      </h3>
+      {apps.length > 0 ? (
+        <>
+          {apps.map((app) => (
+            <div className="row" key={app.id}>
+              <span>
+                {app.name}
+                {!app.available && ' (Unavailable)'}
+              </span>
+              <select
+                className="ml-auto"
+                aria-label={`${app.name} policy`}
+                value={app.policy}
+                onChange={(e) => void changePolicy(app, e.target.value as AppPolicyValue)}
+              >
+                <option value="ask">Ask every time</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            </div>
+          ))}
+          {policyMsg && <p role="status">{policyMsg}</p>}
+        </>
+      ) : (
+        <p>Application catalog unavailable while storage is offline.</p>
+      )}
       <h3>
         <ShieldCheck />
         Permissions

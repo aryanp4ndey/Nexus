@@ -59,7 +59,29 @@ pub struct ChatRequestBody {
     pub think: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<serde_json::Value>>,
     pub options: ChatOptions,
+}
+
+pub fn propose_app_launch_tools() -> Vec<serde_json::Value> {
+    vec![serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": "propose_app_launch",
+            "description": "Propose launching an approved Windows application (notepad or calculator) ONLY when the user explicitly asks to open or launch it. Never propose for informational questions, code examples, or quotes.",
+            "parameters": {
+                "type": "object",
+                "required": ["catalog_id"],
+                "properties": {
+                    "catalog_id": {
+                        "type": "string",
+                        "enum": ["notepad", "calculator"]
+                    }
+                }
+            }
+        }
+    })]
 }
 
 #[derive(Serialize)]
@@ -224,6 +246,7 @@ impl OllamaClient {
             return Ok(None);
         }
         let supports_thinking = caps.iter().any(|c| c == "thinking");
+        let supports_tools = caps.iter().any(|c| c == "tools");
         let details = show.details.as_ref().or(tag.details.as_ref());
 
         Ok(Some(ModelInfo {
@@ -233,6 +256,7 @@ impl OllamaClient {
             parameter_size: details.and_then(|d| d.parameter_size.clone()),
             quantization: details.and_then(|d| d.quantization_level.clone()),
             supports_thinking,
+            supports_tools,
         }))
     }
 

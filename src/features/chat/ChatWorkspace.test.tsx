@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { ChatWorkspace } from './ChatWorkspace'
 import { useChat } from './useChat'
 import { cancelChat, listModels, previewSnapshot, startChat } from '../../shared/ipc/chat'
+import { denyProposal, requestLaunch } from '../../shared/ipc/actions'
 import { deleteThread, listThreads, readThread, renameThread } from '../../shared/ipc/storage'
 import type { ChatEvent } from '../../shared/ipc/bindings'
 
@@ -13,6 +14,10 @@ vi.mock('../../shared/ipc/chat', () => ({
   previewSnapshot: vi.fn(),
   startChat: vi.fn(),
   cancelChat: vi.fn(async () => {}),
+}))
+vi.mock('../../shared/ipc/actions', () => ({
+  requestLaunch: vi.fn(),
+  denyProposal: vi.fn(),
 }))
 vi.mock('../../shared/ipc/storage', () => ({
   listThreads: vi.fn(),
@@ -38,6 +43,7 @@ beforeEach(() => {
         parameterSize: '11.9B',
         quantization: 'Q4_K_M',
         supportsThinking: true,
+        supportsTools: true,
       },
     ],
     error: null,
@@ -196,4 +202,52 @@ it('keeps generation in original thread on switch and blocks sends when storage 
   await user.type(screen.getByLabelText('Message NEXUS'), 'hello')
   const sendBtn = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
   expect(sendBtn.disabled).toBe(true)
+})
+
+it('renders inline action proposal cards and dispatches Review & approve or Deny explicitly', async () => {
+  vi.mocked(startChat).mockImplementationOnce(async (_params, onEvent) => {
+    onEvent({
+      type: 'started',
+      requestId: 'req-act-1',
+      threadId: 't1',
+      userMessageId: 'u-act-1',
+      assistantMessageId: 'a-act-1',
+      truncatedTurns: 0,
+    })
+    onEvent({
+      type: 'action_proposal',
+      requestId: 'req-act-1',
+      proposal: {
+        proposalId: 'prop-1',
+        catalogId: 'calculator',
+        appName: 'Calculator',
+        actionLabel: 'Launch Calculator',
+        threadId: 't1',
+        requestId: 'req-act-1',
+        createdAtUtc: '2026-12-23T11:00:00Z',
+        expiresAtUtc: '2026-12-23T11:00:30Z',
+        status: 'pending',
+      },
+    })
+    return { requestId: 'req-act-1' }
+  })
+  vi.mocked(requestLaunch).mockResolvedValueOnce({
+    proposalId: 'prop-1',
+    status: 'dispatched',
+    message: 'Launch dispatched for Calculator.',
+  })
+
+  const user = userEvent.setup()
+  render(<Harness />)
+  await screen.findByText('Existing Thread')
+  await user.click(screen.getByText('Existing Thread'))
+  await user.type(screen.getByLabelText('Message NEXUS'), 'Open Calculator')
+  await user.click(screen.getByRole('button', { name: 'Send' }))
+
+  await screen.findByText('Launch Calculator')
+  expect(requestLaunch).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: /Review & approve/ }))
+  expect(requestLaunch).toHaveBeenCalledWith('prop-1')
+  await screen.findByText('dispatched')
+  expect(denyProposal).not.toHaveBeenCalled()
 })

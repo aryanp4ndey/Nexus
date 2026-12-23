@@ -22,6 +22,10 @@ fn main() {
         "preview_snapshot",
         "start_chat",
         "cancel_chat",
+        "list_apps",
+        "set_app_policy",
+        "request_launch",
+        "deny_proposal",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare NEXUS resources and permissions");

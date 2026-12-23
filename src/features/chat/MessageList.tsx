@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, Check, Copy } from 'lucide-react'
+import { ArrowDown, Check, Copy, ShieldAlert } from 'lucide-react'
 import type { MessageRecord } from '../../shared/ipc/bindings'
-import type { ActiveGeneration } from './useChat'
+import type { ActiveGeneration, UiProposal } from './useChat'
 import { MarkdownContent } from './MarkdownContent'
 
 function CopyMessageButton({ text }: { text: string }) {
@@ -27,14 +27,53 @@ function CopyMessageButton({ text }: { text: string }) {
   )
 }
 
+function ProposalCard({
+  p,
+  onApprove,
+  onDeny,
+}: {
+  p: UiProposal
+  onApprove?: ((p: UiProposal) => void) | undefined
+  onDeny?: ((p: UiProposal) => void) | undefined
+}) {
+  return (
+    <article className="action-card" aria-label={p.actionLabel}>
+      <div className="action-card-head">
+        <ShieldAlert size={15} />
+        <strong>{p.actionLabel}</strong>
+        <span className={`msg-badge status-${p.status}`}>{p.status.replace('_', ' ')}</span>
+      </div>
+      <p className="action-card-desc">
+        Requires explicit Windows confirmation before launching {p.appName}.
+      </p>
+      {p.status === 'pending' && (
+        <div className="action-card-controls">
+          <button type="button" className="copy" onClick={() => onApprove?.(p)}>
+            Review &amp; approve
+          </button>
+          <button type="button" className="secondary" onClick={() => onDeny?.(p)}>
+            Deny
+          </button>
+        </div>
+      )}
+    </article>
+  )
+}
+
 export function MessageList({
   messages,
+  proposals = [],
   activeGen,
   isCurrentThreadGenerating,
+  onApproveProposal,
+  onDenyProposal,
 }: {
   messages: MessageRecord[]
+  proposals?: UiProposal[]
   activeGen: ActiveGeneration | null
   isCurrentThreadGenerating: boolean
+  onApproveProposal?: (p: UiProposal) => void
+  onDenyProposal?: (p: UiProposal) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [pinned, setPinned] = useState(true)
@@ -43,7 +82,7 @@ export function MessageList({
     const el = containerRef.current
     if (!el || !pinned) return
     el.scrollTop = el.scrollHeight
-  }, [messages.length, activeGen?.text, pinned])
+  }, [messages.length, activeGen?.text, proposals.length, pinned])
 
   function handleScroll() {
     const el = containerRef.current
@@ -68,36 +107,60 @@ export function MessageList({
           </div>
         )}
         {messages.map((m) => (
-          <article key={m.id} className={`msg msg-${m.role}`}>
-            <header className="msg-meta">
-              <span className="msg-role">{m.role === 'user' ? 'You' : 'NEXUS'}</span>
-              {m.model && <span className="msg-model">{m.model}</span>}
-              {m.status !== 'completed' && (
-                <span className={`msg-badge status-${m.status}`}>{m.status}</span>
+          <div key={m.id} className="msg-turn">
+            <article className={`msg msg-${m.role}`}>
+              <header className="msg-meta">
+                <span className="msg-role">{m.role === 'user' ? 'You' : 'NEXUS'}</span>
+                {m.model && <span className="msg-model">{m.model}</span>}
+                {m.status !== 'completed' && (
+                  <span className={`msg-badge status-${m.status}`}>{m.status}</span>
+                )}
+                <CopyMessageButton text={m.content} />
+              </header>
+              {m.role === 'assistant' ? (
+                <MarkdownContent text={m.content} />
+              ) : (
+                <p className="msg-plain">{m.content}</p>
               )}
-              <CopyMessageButton text={m.content} />
-            </header>
-            {m.role === 'assistant' ? (
-              <MarkdownContent text={m.content} />
-            ) : (
-              <p className="msg-plain">{m.content}</p>
-            )}
-          </article>
+            </article>
+            {proposals
+              .filter((p) => p.messageId === m.id)
+              .map((p) => (
+                <ProposalCard
+                  key={p.proposalId}
+                  p={p}
+                  onApprove={onApproveProposal}
+                  onDeny={onDenyProposal}
+                />
+              ))}
+          </div>
         ))}
         {isCurrentThreadGenerating && activeGen && (
-          <article className="msg msg-assistant" aria-live="polite">
-            <header className="msg-meta">
-              <span className="msg-role">NEXUS</span>
-              <span className="msg-badge status-streaming">
-                {activeGen.phase === 'waiting' ? 'Waiting for model…' : 'Streaming'}
-              </span>
-            </header>
-            {activeGen.text ? (
-              <MarkdownContent text={activeGen.text} />
-            ) : (
-              <p className="msg-waiting">Loading or preparing local response…</p>
-            )}
-          </article>
+          <div className="msg-turn">
+            <article className="msg msg-assistant" aria-live="polite">
+              <header className="msg-meta">
+                <span className="msg-role">NEXUS</span>
+                <span className="msg-badge status-streaming">
+                  {activeGen.phase === 'waiting' ? 'Waiting for model…' : 'Streaming'}
+                </span>
+              </header>
+              {activeGen.text ? (
+                <MarkdownContent text={activeGen.text} />
+              ) : (
+                <p className="msg-waiting">Loading or preparing local response…</p>
+              )}
+            </article>
+            {proposals
+              .filter((p) => p.messageId === activeGen.assistantMessageId || !p.messageId)
+              .map((p) => (
+                <ProposalCard
+                  key={p.proposalId}
+                  p={p}
+                  onApprove={onApproveProposal}
+                  onDeny={onDenyProposal}
+                />
+              ))}
+          </div>
         )}
       </div>
       {!pinned && (
