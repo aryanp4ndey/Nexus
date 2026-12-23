@@ -37,7 +37,7 @@ it('opens focused, wraps over available commands and sends only the chosen id', 
   const input = screen.getByRole('combobox')
   expect(document.activeElement).toBe(input)
   await user.keyboard('{ArrowUp}')
-  expect(input.getAttribute('aria-activedescendant')).toBe('choice-shortcut')
+  expect(input.getAttribute('aria-activedescendant')).toBe('choice-monitor')
   await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
   expect(sendAction).toHaveBeenCalledWith('activity')
   await user.keyboard('stng')

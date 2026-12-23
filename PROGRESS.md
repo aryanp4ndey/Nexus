@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M2 command palette, shortcut & tray complete locally (collision retry check skipped)** — v0.2.0 preview. M3 has not started.
+**2026-12-23 · M3 live system monitoring complete locally (v0.3.0)** — M2 startup collision retry remains open. M4 has not started.
 
 ## M0 · Planning and assessment
 
@@ -44,11 +44,23 @@ Implemented the floating `palette` window (`650×432` logical, monitor work-area
 | Packaging (`v0.2.0`) | `pnpm installer` built [NEXUS_0.2.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.2.0_x64-setup.exe) (`2.04 MiB`). SHA-256: `E8127C6FF6CE5379D207ED500AF3FDE358784A28C3805ABC77995FF5CE4FCBA9`. `Get-AuthenticodeSignature` returned `NotSigned` |
 | Interactive T2 Windows checks | Passed on `src-tauri/target/release/nexus.exe`: `Ctrl+Alt+Space` from another app and `Escape` focus restoration; double-press toggle and keyboard command dispatch; close-to-tray and tray menu (`Show NEXUS`, `Open command palette`, `Open settings`, `Quit NEXUS`); single-instance relaunch (PID `40448` focused); hotkey release on Quit verified via `shortcut_probe::reserve_default`. **Skipped**: startup collision banner and **Retry** recovery in Settings (left open for future verification) |
 
+## M3 · 2026-12-23 · Live system monitoring
+
+Implemented the reusable Rust monitoring worker (`src-tauri/src/monitor/`), 60-sample ring buffer, subscription-ID-scoped `subscribe_metrics` / `unsubscribe_metrics` IPC, internal `Monitor::latest_snapshot()` interface, `sysinfo` CPU/RAM/storage/network adapter, trusted `System32\nvml.dll` NVIDIA NVML adapter with distinct fallback states, dynamic sample age and compact SVG sparklines in [Inspector.tsx](src/features/system/Inspector.tsx), and enabled `Live resource monitor` in the command palette.
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (4 files, 18 tests: `App.test.tsx` 7, `Palette.test.tsx` 6, `ShortcutEditor.test.tsx` 2, `Inspector.test.tsx` 3), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (16 unit tests passed, including fake-clock/hardware `sampler` tests, subscription/snapshot tests, and capability isolation; 1 manual test `shortcut_probe::reserve_default` ignored) passed |
+| Packaging (`v0.3.0`) | `pnpm installer` built [NEXUS_0.3.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.3.0_x64-setup.exe) (`2.08 MiB`). SHA-256: `E113C35A2829877205EA9ECFDB229A814BFEEAB0BC38CCE0273263D6E711260D`. `Get-AuthenticodeSignature` returned `NotSigned` |
+| Interactive T3 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.3.0`): live CPU/RAM/sparklines matched Task Manager; `C:\` (`~52.9 GiB` free) and `D:\` (`~140.4 GiB` free) matched `Get-PSDrive`; GPU (`NVIDIA GeForce RTX 5060 Ti`, `1582 MiB / 16311 MiB`) matched `nvidia-smi`; `Live resource monitor` palette command opened Inspector; active network adapter & rates responded to transfer; hide-to-tray paused sampling and resumed cleanly without spikes; `Quit NEXUS` exited promptly. Measured main-process overhead during 1 Hz streaming: `59.3 MiB` working set, `30.7 MiB` private memory, `1.34 s` cumulative CPU time (no timed duration; timed CPU % and full process-tree memory benchmarking scheduled for T8) |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
-- Next proposed work is completing T2 interactive Windows checks and M2 commit, then M3 live system monitoring (`sysinfo` and optional NVML). Review the source license and signing strategy before distribution.
+- Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
+- Next proposed work is M4 SQLite persistence (`rusqlite` worker, migrations, threads/messages, policy, and audit repositories). Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

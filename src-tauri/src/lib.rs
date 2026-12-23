@@ -1,5 +1,6 @@
 mod desktop;
 mod ipc;
+mod monitor;
 mod runtime;
 mod shortcut;
 use std::sync::atomic::Ordering;
@@ -30,6 +31,7 @@ pub fn run() {
                 .build(),
         )
         .manage(desktop::Desktop::default())
+        .manage(monitor::Monitor::start())
         .setup(|app| {
             app.manage(shortcut::Binding::init(app.handle()));
             if desktop::install_tray(app.handle()).is_err() {
@@ -60,7 +62,14 @@ pub fn run() {
                         || window.hide().is_err()
                     {
                         app.exit(0)
+                    } else {
+                        app.state::<monitor::Monitor>().set_visible(false);
                     }
+                }
+                ("main", WindowEvent::Resized(_)) | ("main", WindowEvent::Focused(_)) => {
+                    let visible = window.is_visible().unwrap_or(false)
+                        && !window.is_minimized().unwrap_or(false);
+                    app.state::<monitor::Monitor>().set_visible(visible);
                 }
                 _ => {}
             }
@@ -71,12 +80,15 @@ pub fn run() {
             ipc::set_shortcut,
             ipc::open_palette,
             ipc::palette_action,
-            ipc::open_menu
+            ipc::open_menu,
+            ipc::subscribe_metrics,
+            ipc::unsubscribe_metrics
         ])
         .build(tauri::generate_context!())
         .expect("NEXUS could not start the desktop runtime")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<monitor::Monitor>().shutdown();
                 let _ = app.global_shortcut().unregister_all();
                 app.remove_tray_by_id("nexus");
             }

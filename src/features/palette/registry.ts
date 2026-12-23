@@ -80,12 +80,12 @@ export const registry: readonly Command[] = [
     available: true,
   },
   {
-    id: 'future-monitor',
+    id: 'monitor',
     title: 'Live resource monitor',
     icon: ChartNoAxesCombined,
     category: 'System',
     keywords: ['cpu', 'ram', 'gpu'],
-    available: false,
+    available: true,
   },
   {
     id: 'future-chat',

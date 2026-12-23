@@ -13,6 +13,7 @@ import {
 import { TitleBar } from './TitleBar'
 import { useSession } from './useSession'
 import { Inspector } from '../features/system/Inspector'
+import { useMetrics } from '../features/system/useMetrics'
 import { Settings, Activity } from '../features/session/Views'
 import { Assistant } from '../features/assistant/Assistant'
 import { desktopWindow } from '../shared/ipc/window'
@@ -52,6 +53,7 @@ export function App() {
   const onError = useCallback(() => setError(true), [])
   const session = useSession()
   const { refresh } = session
+  const metrics = useMetrics(!!session.host && desktopWindow?.label === 'main')
   const [desktop, setDesktop] = useState<DesktopStatus>()
   const dispatch = useRef<(action: PaletteAction) => void>(() => {})
   useEffect(() => {
@@ -77,6 +79,7 @@ export function App() {
           break
         case 'refresh':
         case 'inspector':
+        case 'monitor':
           if (small) setOverlay('system')
           else setInspector(true)
           if (action === 'refresh') void refresh()
@@ -216,7 +219,11 @@ export function App() {
             </motion.div>
           </main>
           {showSystem && (
-            <Inspector session={session} dismiss={small ? () => setOverlay(null) : null} />
+            <Inspector
+              session={session}
+              metrics={metrics}
+              dismiss={small ? () => setOverlay(null) : null}
+            />
           )}
         </div>
         <footer className="flex items-center">

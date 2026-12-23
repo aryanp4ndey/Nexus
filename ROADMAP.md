@@ -2,7 +2,7 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
-M1 has passed local T1 verification on the development PC. M2 (`v0.2.0`) has passed automated checks and is pending interactive T2 Windows verification. The [evidence ledger](PROGRESS.md) distinguishes automated checks and installer builds from interactive and clean-profile installation testing.
+M1 (`T1`) and M3 (`T3`) have passed local verification on the development PC; M2 (`T2`) passed automated and interactive checks except for the startup shortcut collision & Retry recovery check, which remains open. The [evidence ledger](PROGRESS.md) distinguishes automated checks and installer builds from clean-profile installation testing.
 
 ## Release promise
 

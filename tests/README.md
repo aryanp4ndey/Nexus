@@ -1,6 +1,6 @@
 # Acceptance cases
 
-M1 and M2 include Rust unit tests near the logic, UI tests in [App.test.tsx](../src/app/App.test.tsx), [Palette.test.tsx](../src/features/palette/Palette.test.tsx), and [ShortcutEditor.test.tsx](../src/features/session/ShortcutEditor.test.tsx), and the manual Windows hotkey fixture in [shortcut_probe.rs](../src-tauri/tests/shortcut_probe.rs). Run the [verification commands](../README.md) before the native smoke check. T2 interactive checks are ready for execution; T3 onward remains planned.
+M1–M3 include Rust unit tests near the logic, UI tests in [App.test.tsx](../src/app/App.test.tsx), [Palette.test.tsx](../src/features/palette/Palette.test.tsx), [ShortcutEditor.test.tsx](../src/features/session/ShortcutEditor.test.tsx), and [Inspector.test.tsx](../src/features/system/Inspector.test.tsx), plus the manual Windows hotkey fixture in [shortcut_probe.rs](../src-tauri/tests/shortcut_probe.rs). Run the [verification commands](../README.md) before the native smoke check. T1 and T3 local checks passed; T2 startup collision retry remains open; T4 onward remains planned.
 
 ## T1 desktop smoke check
 

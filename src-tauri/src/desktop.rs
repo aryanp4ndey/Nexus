@@ -172,6 +172,7 @@ pub fn show(app: &AppHandle, action: Option<PaletteAction>) -> Result<(), Deskto
     }
     main.show()?;
     main.set_focus()?;
+    app.state::<crate::monitor::Monitor>().set_visible(true);
     if let Some(command) = action {
         let channel = app
             .state::<Desktop>()
