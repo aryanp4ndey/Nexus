@@ -19,8 +19,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use types::{
-    AuditEventRecord, AuditPage, BackupSummary, PreferenceKey, PreferencesSnapshot, StorageError,
-    StorageHealth, StorageStatus, ThreadDetail, ThreadPage,
+    AuditEventRecord, AuditPage, BackupSummary, MessageStatus, PreferenceKey, PreferencesSnapshot,
+    StorageError, StorageHealth, StorageStatus, ThreadDetail, ThreadPage,
 };
 
 const QUEUE_CAPACITY: usize = 64;
@@ -60,6 +60,21 @@ enum Command {
     RestoreBackup {
         name: String,
         reply: SyncSender<Result<StorageStatus, StorageError>>,
+    },
+    StartChatTurn {
+        thread_id: String,
+        thread_title: String,
+        user_message_id: String,
+        user_content: String,
+        assistant_message_id: String,
+        model: String,
+        reply: SyncSender<Result<(), StorageError>>,
+    },
+    UpdateChatMessage {
+        message_id: String,
+        content: String,
+        status: MessageStatus,
+        reply: SyncSender<Result<(), StorageError>>,
     },
     Shutdown,
 }
@@ -165,6 +180,41 @@ impl Storage {
 
     pub fn restore_backup(&self, name: String) -> Result<StorageStatus, StorageError> {
         self.call(|reply| Command::RestoreBackup { name, reply })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_chat_turn(
+        &self,
+        thread_id: String,
+        thread_title: String,
+        user_message_id: String,
+        user_content: String,
+        assistant_message_id: String,
+        model: String,
+    ) -> Result<(), StorageError> {
+        self.call(|reply| Command::StartChatTurn {
+            thread_id,
+            thread_title,
+            user_message_id,
+            user_content,
+            assistant_message_id,
+            model,
+            reply,
+        })
+    }
+
+    pub fn update_chat_message(
+        &self,
+        message_id: String,
+        content: String,
+        status: MessageStatus,
+    ) -> Result<(), StorageError> {
+        self.call(|reply| Command::UpdateChatMessage {
+            message_id,
+            content,
+            status,
+            reply,
+        })
     }
 
     pub fn shutdown(&self) -> Result<(), StorageError> {
@@ -476,6 +526,40 @@ fn worker_main(db_path: PathBuf, receiver: mpsc::Receiver<Command>) {
             }
             Command::RestoreBackup { name, reply } => {
                 let res = perform_restore(&mut state, &db_path, &name);
+                let _ = reply.send(res);
+            }
+            Command::StartChatTurn {
+                thread_id,
+                thread_title,
+                user_message_id,
+                user_content,
+                assistant_message_id,
+                model,
+                reply,
+            } => {
+                let res = require_conn(&mut state).and_then(|conn| {
+                    repositories::start_chat_turn(
+                        conn,
+                        &thread_id,
+                        &thread_title,
+                        &user_message_id,
+                        &user_content,
+                        &assistant_message_id,
+                        &model,
+                        &utc_now(),
+                    )
+                });
+                let _ = reply.send(res);
+            }
+            Command::UpdateChatMessage {
+                message_id,
+                content,
+                status,
+                reply,
+            } => {
+                let res = require_conn(&mut state).and_then(|conn| {
+                    repositories::update_chat_message(conn, &message_id, &content, status)
+                });
                 let _ = reply.send(res);
             }
             Command::Shutdown => break,

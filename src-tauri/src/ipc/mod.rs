@@ -1,3 +1,7 @@
+use crate::chat::{
+    types::{ChatError, ChatEvent, OllamaStatus, StartChatResponse},
+    ChatEngine,
+};
 use crate::monitor::{
     types::{MetricsSample, MonitorError, SubscriptionResponse},
     Monitor,
@@ -16,6 +20,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::{ipc::Channel, AppHandle, Manager};
 
 const PROTOCOL: u8 = 1;
@@ -241,7 +246,7 @@ async fn run_storage<T: Send + 'static>(
     f: impl FnOnce(&Storage) -> Result<T, StorageError> + Send + 'static,
 ) -> Result<T, StorageError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let storage = app.state::<Storage>();
+        let storage = app.state::<Arc<Storage>>();
         f(storage.inner())
     })
     .await
@@ -344,6 +349,70 @@ pub async fn restore_backup(
     run_storage(app, move |s| s.restore_backup(request.name)).await
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct StartChatRequest {
+    protocol: u8,
+    model: String,
+    thread_id: Option<String>,
+    prompt: String,
+    attach_snapshot: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelChatRequest {
+    protocol: u8,
+    request_id: String,
+}
+
+#[tauri::command]
+pub async fn list_models(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<OllamaStatus, ChatError> {
+    if request.protocol != PROTOCOL {
+        return Err(ChatError::UnsupportedProtocol);
+    }
+    Ok(app.state::<ChatEngine>().list_models().await)
+}
+
+#[tauri::command]
+pub async fn start_chat(
+    app: AppHandle,
+    request: StartChatRequest,
+    stream: Channel<ChatEvent>,
+) -> Result<StartChatResponse, ChatError> {
+    if request.protocol != PROTOCOL {
+        return Err(ChatError::UnsupportedProtocol);
+    }
+    let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
+    let monitor = app.state::<Monitor>();
+    app.state::<ChatEngine>()
+        .start_chat(
+            Some(storage),
+            Some(monitor.inner()),
+            request.model,
+            request.thread_id,
+            request.prompt,
+            request.attach_snapshot,
+            stream,
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn cancel_chat(app: AppHandle, request: CancelChatRequest) -> Result<(), ChatError> {
+    if request.protocol != PROTOCOL {
+        return Err(ChatError::UnsupportedProtocol);
+    }
+    app.state::<ChatEngine>().cancel_chat(&request.request_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -425,6 +494,9 @@ mod tests {
             "allow-delete-thread",
             "allow-create-backup",
             "allow-restore-backup",
+            "allow-list-models",
+            "allow-start-chat",
+            "allow-cancel-chat",
         ] {
             assert!(!panel["permissions"]
                 .as_array()
@@ -436,6 +508,7 @@ mod tests {
 
     #[test]
     fn bindings_match() {
+        use crate::chat::types::ModelInfo;
         use crate::monitor::types::{
             CpuMetrics, FieldStatus, GpuMetrics, GpuSupportState, MemoryMetrics, MetricsSnapshot,
             NetworkMetrics, StorageMetrics, StorageVolume,
@@ -487,6 +560,13 @@ mod tests {
             PageRequest::decl(),
             ThreadIdRequest::decl(),
             RestoreBackupRequest::decl(),
+            ChatError::decl(),
+            ModelInfo::decl(),
+            OllamaStatus::decl(),
+            ChatEvent::decl(),
+            StartChatResponse::decl(),
+            StartChatRequest::decl(),
+            CancelChatRequest::decl(),
         ] {
             expected.push_str(&format!("export {binding}\n"));
         }

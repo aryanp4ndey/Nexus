@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 description = "NEXUS desktop workspace"
@@ -15,6 +15,8 @@ tauri-plugin-single-instance = "2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+tokio = { version = "1", features = ["macros", "sync", "time", "net", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

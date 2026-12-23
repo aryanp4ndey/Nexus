@@ -17,6 +17,9 @@ fn main() {
         "delete_thread",
         "create_backup",
         "restore_backup",
+        "list_models",
+        "start_chat",
+        "cancel_chat",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare NEXUS resources and permissions");

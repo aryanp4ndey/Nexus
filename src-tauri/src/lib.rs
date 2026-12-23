@@ -1,10 +1,11 @@
+mod chat;
 mod desktop;
 mod ipc;
 mod monitor;
 mod runtime;
 mod shortcut;
 mod storage;
-use std::sync::atomic::Ordering;
+use std::sync::{atomic::Ordering, Arc};
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
@@ -39,7 +40,10 @@ pub fn run() {
                 .app_local_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir())
                 .join("nexus.db");
-            app.manage(storage::Storage::open_at(db_path));
+            app.manage(Arc::new(storage::Storage::open_at(db_path)));
+            app.manage(
+                chat::ChatEngine::new().expect("NEXUS could not initialize local AI client"),
+            );
             app.manage(shortcut::Binding::init(app.handle()));
             if desktop::install_tray(app.handle()).is_err() {
                 eprintln!("Tray unavailable. Closing the main window will quit NEXUS.");
@@ -98,14 +102,18 @@ pub fn run() {
             ipc::read_thread,
             ipc::delete_thread,
             ipc::create_backup,
-            ipc::restore_backup
+            ipc::restore_backup,
+            ipc::list_models,
+            ipc::start_chat,
+            ipc::cancel_chat
         ])
         .build(tauri::generate_context!())
         .expect("NEXUS could not start the desktop runtime")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<chat::ChatEngine>().shutdown();
                 app.state::<monitor::Monitor>().shutdown();
-                let _ = app.state::<storage::Storage>().shutdown();
+                let _ = app.state::<Arc<storage::Storage>>().shutdown();
                 let _ = app.global_shortcut().unregister_all();
                 app.remove_tray_by_id("nexus");
             }

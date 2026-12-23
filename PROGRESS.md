@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M4 SQLite persistence complete locally (v0.4.0)** — M2 startup collision retry remains open. M5 has not started.
+**2026-12-23 · M5 local AI engine complete locally (v0.5.0)** — M2 startup collision retry remains open. M6 has not started.
 
 ## M0 · Planning and assessment
 
@@ -66,12 +66,29 @@ Implemented the dedicated `nexus-storage` worker (`src-tauri/src/storage/`), bou
 | Packaging (`v0.4.0`) | `pnpm installer` built [NEXUS_0.4.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.4.0_x64-setup.exe) (`2.92 MiB`). SHA-256: `270C078863AD518DE401CDFF0DFE37B11F1403DBBF18222CA0009045126581B1`. `Get-AuthenticodeSignature` returned `NotSigned` |
 | Interactive T4 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.4.0`, `55.0 MiB`–`56.9 MiB` working set, `31.2 MiB`–`31.5 MiB` private memory): `SQLite healthy (schema v1)` in Settings, `Always reduce motion` persisted across restart, online backup created (`nexus-backup-…db`), and disposable corrupted `nexus.db` triggered degraded alert with Retry while System inspector and Command palette stayed functional and the 22-byte corrupted file remained untouched |
 
+## M5 · 2026-12-23 · Local AI engine
+
+Implemented the loopback-only Ollama client (`src-tauri/src/chat/`), `/api/show` capability & remote-model filtering, `SYSTEM_PROMPT_V1` (NEXUS identity, English/Devanagari Hindi/Romanized Hinglish), conservative multilingual context budgeting (`num_ctx: 4096`, `num_predict: 1024`, `temperature: 0.7`), byte-oriented NDJSON parser handling split multi-byte UTF-8, single-generation lock with immediate `requestId` & cancellation, batched SQLite persistence, and `list_models` / `start_chat` / `cancel_chat` IPC commands.
+
+| Model (`Q4_K_M`, `num_ctx=4096`, `think=false`) | Cold TTFT | Warm TTFT | Warm tok/s | VRAM (`/api/ps`) | Multilingual & coding notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `qwen3.5:4b` (`4.7B`) | `21.5 s` | `84–110 ms` | `25.4–116.3` | `3.13 GB` | Fastest warm throughput, but hallucinated `std::env::var` syntax in Rust snippet and had awkward Hinglish phrasing |
+| `gemma4:12b` (`11.9B`) **(recommended default)** | `39.6 s` | `144–192 ms` | `50.3–51.3` | `8.05 GB` | Best overall English, Devanagari Hindi, natural Hinglish, mid-conversation switch, and idiomatic Rust output |
+| `qwen3:14b` (`14.8B`) | `7.98 s` | `70–97 ms` | `41.5–43.5` | `9.65 GB` | Solid coding & Hinglish; slightly stiffer Hindi phrasing and higher VRAM footprint |
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (5 files, 20 tests), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (30 unit tests passed, including mock Ollama loopback discovery/filtering, split Devanagari UTF-8 NDJSON streaming, context truncation, and capability isolation; 1 manual test `shortcut_probe::reserve_default` ignored) passed |
+| Live Ollama `0.40.25` & cancellation | Direct Ollama API benchmarks (`qwen3.5:4b`, `gemma4:12b`, `qwen3:14b`) on RTX 5060 Ti (`16,311 MiB` VRAM) and mid-stream HTTP abort (`4.75 s` after 6 chunks, clean `OK` follow-up at `83.8 ms` TTFT). Note: small synthetic prompt set is not a comprehensive model-quality evaluation. `gemma4:12b` is recorded as the recommended default (not a hardcoded mandatory dependency). End-to-end interactive NEXUS chat workspace verification is deferred to M6 |
+| Packaging (`v0.5.0`) | `pnpm installer` built [NEXUS_0.5.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.5.0_x64-setup.exe) (`3.23 MiB`). SHA-256: `02892ADAF6C013DB5A9B3029BE0D7AB1A4E73E0FF1C89DFB872A3C89A80DC688`. `Get-AuthenticodeSignature` returned `NotSigned` |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
 - Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
-- Next proposed work is M5 local model discovery, streaming Ollama transport, and cancellation. Review the source license and signing strategy before distribution.
+- Next proposed work is M6 connecting the chat workspace UI, thread list, and reviewed system snapshot attachment to the M5 engine. Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

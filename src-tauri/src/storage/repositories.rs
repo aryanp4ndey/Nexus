@@ -222,6 +222,109 @@ pub fn append_message(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn start_chat_turn(
+    conn: &mut Connection,
+    thread_id: &str,
+    thread_title: &str,
+    user_message_id: &str,
+    user_content: &str,
+    assistant_message_id: &str,
+    model: &str,
+    now_utc: &str,
+) -> Result<(), StorageError> {
+    validate_id(thread_id)?;
+    validate_id(user_message_id)?;
+    validate_id(assistant_message_id)?;
+    let trimmed_title = thread_title.trim();
+    if trimmed_title.is_empty()
+        || trimmed_title.len() > 200
+        || user_content.len() > 131_072
+        || model.len() > 128
+    {
+        return Err(StorageError::InvalidInput);
+    }
+
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| map_sqlite_error(&e))?;
+
+    let exists: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM threads WHERE id = ?1);",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+
+    if !exists {
+        tx.execute(
+            "INSERT INTO threads (id, title, created_at_utc, updated_at_utc) VALUES (?1, ?2, ?3, ?3);",
+            params![thread_id, trimmed_title, now_utc],
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+    }
+
+    let next_seq: u32 = tx
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?1;",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+
+    tx.execute(
+        "INSERT INTO messages (id, thread_id, seq, role, content, model, status, created_at_utc)
+         VALUES (?1, ?2, ?3, 'user', ?4, NULL, 'completed', ?5);",
+        params![user_message_id, thread_id, next_seq, user_content, now_utc],
+    )
+    .map_err(|e| map_sqlite_error(&e))?;
+
+    tx.execute(
+        "INSERT INTO messages (id, thread_id, seq, role, content, model, status, created_at_utc)
+         VALUES (?1, ?2, ?3, 'assistant', '', ?4, 'pending', ?5);",
+        params![
+            assistant_message_id,
+            thread_id,
+            next_seq + 1,
+            model,
+            now_utc
+        ],
+    )
+    .map_err(|e| map_sqlite_error(&e))?;
+
+    tx.execute(
+        "UPDATE threads SET updated_at_utc = ?1 WHERE id = ?2;",
+        params![now_utc, thread_id],
+    )
+    .map_err(|e| map_sqlite_error(&e))?;
+
+    tx.commit().map_err(|e| map_sqlite_error(&e))?;
+    Ok(())
+}
+
+pub fn update_chat_message(
+    conn: &Connection,
+    message_id: &str,
+    content: &str,
+    status: MessageStatus,
+) -> Result<(), StorageError> {
+    validate_id(message_id)?;
+    if content.len() > 131_072 {
+        return Err(StorageError::InvalidInput);
+    }
+    let changed = conn
+        .execute(
+            "UPDATE messages SET content = ?1, status = ?2 WHERE id = ?3;",
+            params![content, status.as_str(), message_id],
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+    if changed == 0 {
+        return Err(StorageError::NotFound);
+    }
+    Ok(())
+}
+
 pub fn get_preferences(conn: &Connection) -> Result<PreferencesSnapshot, StorageError> {
     let mut stmt = conn
         .prepare("SELECT key, value_json FROM preferences;")
