@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M1 desktop foundation complete locally** — v0.1.0 preview. M2 has not started.
+**2026-12-23 · M2 command palette, shortcut & tray complete locally (collision retry check skipped)** — v0.2.0 preview. M3 has not started.
 
 ## M0 · Planning and assessment
 
@@ -33,11 +33,22 @@ Installer path is `src-tauri/target/release/bundle/nsis/NEXUS_0.1.0_x64-setup.ex
 
 The sandbox blocked pnpm cache symlinks and crates.io access. Approved host runs resolved both. An early dependency build reached the binary before the Rust library existed. The completed locked build passed. The final in-place Clippy and test pass used `CARGO_INCREMENTAL=0` to avoid sandbox hard-link warnings. No machine-wide tooling was installed.
 
+## M2 · 2026-12-23 · Command palette, global shortcut and tray
+
+Implemented the floating `palette` window (`650×432` logical, monitor work-area clamping, Win32 foreground capture/restore), deterministic command search (`exact > prefix > substring > alias > fuzzy`), configurable global shortcut (`Ctrl+Alt+Space` default, atomic `palette-shortcut.txt` persistence, collision preservation), system tray (`Show NEXUS`, `Open command palette`, `Open settings`, `Quit NEXUS`), single-instance focus recovery, and isolated `palette` capability (`allow-palette-action` only).
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (3 files, 15 tests: `App.test.tsx` 7, `Palette.test.tsx` 6, `ShortcutEditor.test.tsx` 2), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (11 unit tests passed; 1 manual test `shortcut_probe::reserve_default` ignored) passed |
+| Packaging (`v0.2.0`) | `pnpm installer` built [NEXUS_0.2.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.2.0_x64-setup.exe) (`2.04 MiB`). SHA-256: `E8127C6FF6CE5379D207ED500AF3FDE358784A28C3805ABC77995FF5CE4FCBA9`. `Get-AuthenticodeSignature` returned `NotSigned` |
+| Interactive T2 Windows checks | Passed on `src-tauri/target/release/nexus.exe`: `Ctrl+Alt+Space` from another app and `Escape` focus restoration; double-press toggle and keyboard command dispatch; close-to-tray and tray menu (`Show NEXUS`, `Open command palette`, `Open settings`, `Quit NEXUS`); single-instance relaunch (PID `40448` focused); hotkey release on Quit verified via `shortcut_probe::reserve_default`. **Skipped**: startup collision banner and **Retry** recovery in Settings (left open for future verification) |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
-- Next proposed work is M2 keyboard palette, shortcut registration, focus and tray recovery. Review the source license and signing strategy before distribution.
+- Next proposed work is completing T2 interactive Windows checks and M2 commit, then M3 live system monitoring (`sysinfo` and optional NVML). Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

@@ -476,3 +476,45 @@ time {
   animation: none !important;
   transition: none !important;
 }
+.summon {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #acb5c4;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: #181a20;
+  border: 1px solid #292b34;
+  margin-left: auto;
+}
+.summon:hover {
+  background: #222731;
+  color: #edf4ff;
+}
+.summon + .icon {
+  margin-left: 0;
+}
+.summon kbd {
+  font-size: 10.5px;
+}
+.page select {
+  background: #20232b;
+  border: 1px solid #393e4a;
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+.page select:focus-visible {
+  outline: 2px solid var(--color-accent);
+}
+@media (max-width: 1090px) {
+  .summon span {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .summon kbd {
+    display: none;
+  }
+}

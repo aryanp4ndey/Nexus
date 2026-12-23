@@ -2,7 +2,21 @@
 
 A local-first Windows desktop assistant for inspecting system load, asking a local model for help and opening approved applications from the keyboard.
 
-**v0.1.0 · Desktop foundation preview** — A working Tauri 2 shell for Windows 11 x64. The inspector reads real host information from Rust. The Assistant lets you draft and copy text locally. AI responses, live resource monitoring, storage, shortcuts and launch actions are still planned. See [verification evidence](PROGRESS.md).
+**v0.2.0 · Command palette preview** — Summon NEXUS with **Ctrl+Alt+Space** while the application is running on Windows 11 x64. Search the seven built-in commands, compose a local draft or inspect live host details. AI responses and resource monitoring are marked unavailable. [Verification evidence](PROGRESS.md)
+
+## Keyboard and tray
+
+| Control | Behavior |
+| --- | --- |
+| Ctrl+Alt+Space | Toggle the floating palette from a Windows application |
+| Type, ↑, ↓, Enter | Filter by title, category or keyword. Move through available commands and run a selection |
+| Escape | Dismiss and attempt to return focus to the previous window |
+| Switch to another window | Dismiss without reclaiming focus |
+| Commands | Open the palette from the workspace, even during a hotkey conflict |
+| Close or Alt+F4 on the workspace | Hide to tray when the icon is available. Without a tray the application exits |
+| Tray or title-bar menu | Show NEXUS, open the palette, open Settings or quit the process |
+
+Settings offers Ctrl+Alt, Ctrl+Shift or Alt+Shift with Space or A–Z. Choose **Apply** to register and save a shortcut. If another application owns it, choose a different combination or release it and retry. A failed replacement preserves the prior working binding. The shortcut alone is stored in the per-user app configuration directory in `palette-shortcut.txt`. Starting NEXUS again restores the existing workspace.
 
 ## Run on Windows
 
@@ -13,9 +27,9 @@ pnpm install --frozen-lockfile
 pnpm desktop
 ```
 
-The development command starts Vite on `127.0.0.1:1420` and opens the native window. Keep this port free. Closing the window ends the development session. Running `pnpm dev` alone provides a browser preview without the native bridge.
+The development command starts Vite on `127.0.0.1:1420` and opens the workspace. Keep this port free. Choose **Quit NEXUS** from the tray or title-bar menu to end the development session. Quit a running release build before launching the development build. `pnpm dev` alone provides a browser preview without the native bridge.
 
-Use the panel buttons to collapse navigation or the inspector. Refresh reads the current process details. In Settings, run the window access check. A successful result means the host denied the forbidden title read. Activity lists this session's checks. Closing or reloading clears drafts, preferences and activity. Copying a draft writes it to the Windows clipboard, which can outlive NEXUS.
+Use the panel buttons to collapse navigation or the inspector. Refresh reads the current process details. In Settings, run the window access check. A successful result means the host denied the forbidden title read. Activity lists this session's checks. Quitting or reloading clears drafts, the motion preference and activity. Copying a draft writes it to the Windows clipboard, which can outlive NEXUS.
 
 ## Verify and package
 
@@ -37,13 +51,13 @@ pnpm installer
 
 ## Planned MVP
 
-Press a global shortcut to bring up a compact command palette. Search for an app, inspect a resource spike or start a conversation. Expand the same window to read a thread and compare current resource usage. Attach a one-time summary of the metrics to ask the selected local model a question. Review every launch in a separate native prompt and inspect its outcome in Activity.
+Use the floating palette to open the workspace, inspect a resource spike or start a conversation. Attach a one-time summary of the metrics to ask the selected local model a question. Review every app launch in a separate native prompt and inspect its outcome in Activity.
 
 The palette, live readings, saved threads and approved launches should remain available when Ollama is offline. The design has no mandatory account or paid API.
 
 | Ten-day target | Scope |
 | --- | --- |
-| Windows 11 x64 | One Tauri 2 window, global shortcut, keyboard navigation and a per-user setup executable |
+| Windows 11 x64 | Tauri 2 workspace and native palette, global shortcut, tray and a per-user setup executable |
 | System | CPU, memory, drive capacity, network throughput and NVIDIA GPU utilization and VRAM where supported |
 | Assistant | Stream and stop local Ollama replies, choose an installed model, revisit or delete SQLite-backed conversations |
 | Actions | A small fixed catalog, per-app disable controls, native confirmation for each launch and a local audit trail |

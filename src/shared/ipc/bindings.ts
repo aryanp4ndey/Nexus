@@ -2,3 +2,9 @@
 export type StatusRequest = { protocol: number, };
 export type HostStatus = { protocol: number, version: string, platform: string, architecture: string, parallelism: number | null, processId: number, debug: boolean, };
 export type StatusError = "unsupported_protocol";
+export type DesktopError = "unsupported_protocol" | "busy" | "window_unavailable" | "invalid_shortcut" | "in_use" | "registration_failed" | "not_saved";
+export type ShortcutStatus = { chord: string, active: boolean, issue: DesktopError | null, };
+export type DesktopStatus = { shortcut: ShortcutStatus, tray: boolean, };
+export type ShortcutRequest = { protocol: number, chord: string, };
+export type PaletteAction = "assistant" | "activity" | "settings" | "inspector" | "refresh" | "navigation" | "shortcut" | "dismiss";
+export type ActionRequest = { protocol: number, action: PaletteAction, };

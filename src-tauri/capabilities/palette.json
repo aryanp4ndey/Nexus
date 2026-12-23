@@ -1,0 +1,7 @@
+{
+  "identifier": "palette",
+  "description": "Dismiss the palette or request one of the built-in workspace actions.",
+  "windows": ["palette"],
+  "platforms": ["windows"],
+  "permissions": ["allow-palette-action"]
+}

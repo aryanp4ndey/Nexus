@@ -21,6 +21,7 @@ export function Assistant({ text, edit }: { text: string; edit: (value: string) 
       </p>
       <section className="composer">
         <textarea
+          id="draft"
           maxLength={12000}
           value={text}
           onChange={(event) => {
@@ -47,7 +48,7 @@ export function Assistant({ text, edit }: { text: string; edit: (value: string) 
         <ShieldCheck size={14} />
         {copy === 'failed'
           ? 'Copy failed. Select the text and press Ctrl+C.'
-          : 'Drafts stay in memory until you close NEXUS.'}
+          : 'Drafts stay in memory until you quit NEXUS.'}
       </div>
     </div>
   )

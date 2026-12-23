@@ -8,12 +8,16 @@ import {
   Orbit,
   ShieldCheck,
   X,
+  Search,
 } from 'lucide-react'
 import { TitleBar } from './TitleBar'
 import { useSession } from './useSession'
 import { Inspector } from '../features/system/Inspector'
 import { Settings, Activity } from '../features/session/Views'
 import { Assistant } from '../features/assistant/Assistant'
+import { desktopWindow } from '../shared/ipc/window'
+import { connectWorkspace, openPalette } from '../shared/ipc/desktop'
+import type { DesktopStatus, PaletteAction } from '../shared/ipc/bindings'
 
 const pages = { Assistant: Orbit, Activity: Wave, Settings: Settings2 }
 type Page = keyof typeof pages
@@ -47,6 +51,45 @@ export function App() {
   const [error, setError] = useState(false)
   const onError = useCallback(() => setError(true), [])
   const session = useSession()
+  const { refresh } = session
+  const [desktop, setDesktop] = useState<DesktopStatus>()
+  const dispatch = useRef<(action: PaletteAction) => void>(() => {})
+  useEffect(() => {
+    dispatch.current = (action) => {
+      if (action !== 'navigation') setOverlay(null)
+      switch (action) {
+        case 'activity':
+          setPage('Activity')
+          break
+        case 'settings':
+          setPage('Settings')
+          break
+        case 'assistant':
+        case 'shortcut':
+          setPage(action === 'assistant' ? 'Assistant' : 'Settings')
+          requestAnimationFrame(() =>
+            document.getElementById(action === 'assistant' ? 'draft' : 'modifiers')?.focus(),
+          )
+          break
+        case 'navigation':
+          if (small) setOverlay((old) => (old === 'nav' ? null : 'nav'))
+          else setNav((old) => !old)
+          break
+        case 'refresh':
+        case 'inspector':
+          if (small) setOverlay('system')
+          else setInspector(true)
+          if (action === 'refresh') void refresh()
+          break
+      }
+    }
+  }, [small, refresh])
+  useEffect(() => {
+    if (desktopWindow?.label !== 'main') return
+    void connectWorkspace((action) => dispatch.current(action))
+      .then(setDesktop)
+      .catch(onError)
+  }, [onError])
   const showNav = small ? overlay === 'nav' : nav
   const showSystem = small ? overlay === 'system' : inspector
   function open(target: 'nav' | 'system') {
@@ -64,7 +107,15 @@ export function App() {
           if (e.key === 'Escape') setOverlay(null)
         }}
       >
-        <TitleBar onError={onError} />
+        <TitleBar onError={onError} tray={!!desktop?.tray} />
+        {desktop && !desktop.shortcut.active && (
+          <div role="alert">
+            Shortcut unavailable.{' '}
+            <button className="underline" onClick={() => dispatch.current('shortcut')}>
+              Choose a shortcut or retry
+            </button>
+          </div>
+        )}
         {error && (
           <div role="alert">
             Window operation failed.
@@ -118,6 +169,20 @@ export function App() {
               </button>
               <span className="divider" />
               <h2>{page}</h2>
+              {desktop && (
+                <button
+                  className="summon"
+                  aria-label="Open command palette"
+                  title="Open command palette"
+                  onClick={() => void openPalette().catch(onError)}
+                >
+                  <Search size={14} />
+                  <span>Commands</span>
+                  {desktop.shortcut.active && (
+                    <kbd className="keycap">{desktop.shortcut.chord}</kbd>
+                  )}
+                </button>
+              )}
               <button
                 className="icon ml-auto"
                 aria-label="Toggle inspector"
@@ -140,7 +205,13 @@ export function App() {
               ) : page === 'Activity' ? (
                 <Activity events={session.events} />
               ) : (
-                <Settings session={session} reduced={reduced} toggle={() => setReduced(!reduced)} />
+                <Settings
+                  session={session}
+                  reduced={reduced}
+                  toggle={() => setReduced(!reduced)}
+                  shortcut={desktop?.shortcut}
+                  update={(shortcut) => setDesktop((old) => old && { ...old, shortcut })}
+                />
               )}
             </motion.div>
           </main>
@@ -158,6 +229,7 @@ export function App() {
                 : 'Host unavailable'}
           </span>
           <span className="ml-auto flex items-center gap-1.5">
+            {desktop?.tray && <span className="mr-3">Close hides to tray</span>}
             <ShieldCheck size={13} />
             Local session
           </span>

@@ -1,5 +1,11 @@
 use crate::runtime::{read_status, HostStatus};
+use crate::{
+    desktop::{self, Desktop},
+    shortcut::{Binding, ShortcutStatus},
+};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::Ordering;
+use tauri::{ipc::Channel, AppHandle, Manager};
 
 const PROTOCOL: u8 = 1;
 
@@ -28,6 +34,121 @@ fn validate(request: StatusRequest) -> Result<(), StatusError> {
         return Err(StatusError::UnsupportedProtocol);
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteAction {
+    Assistant,
+    Activity,
+    Settings,
+    Inspector,
+    Refresh,
+    Navigation,
+    Shortcut,
+    Dismiss,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopError {
+    UnsupportedProtocol,
+    Busy,
+    WindowUnavailable,
+    InvalidShortcut,
+    InUse,
+    RegistrationFailed,
+    NotSaved,
+}
+
+impl From<tauri::Error> for DesktopError {
+    fn from(_: tauri::Error) -> Self {
+        Self::WindowUnavailable
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ActionRequest {
+    protocol: u8,
+    action: PaletteAction,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct ShortcutRequest {
+    protocol: u8,
+    chord: String,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DesktopStatus {
+    shortcut: ShortcutStatus,
+    tray: bool,
+}
+
+fn check(version: u8) -> Result<(), DesktopError> {
+    if version != PROTOCOL {
+        return Err(DesktopError::UnsupportedProtocol);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn connect_workspace(
+    app: AppHandle,
+    request: StatusRequest,
+    commands: Channel<PaletteAction>,
+) -> Result<DesktopStatus, DesktopError> {
+    check(request.protocol)?;
+    let desktop = app.state::<Desktop>();
+    *desktop.workspace.lock().map_err(|_| DesktopError::Busy)? = Some(commands);
+    Ok(DesktopStatus {
+        shortcut: app.state::<Binding>().current()?,
+        tray: desktop.tray.load(Ordering::Acquire),
+    })
+}
+
+#[tauri::command]
+pub async fn set_shortcut(
+    app: AppHandle,
+    request: ShortcutRequest,
+) -> Result<ShortcutStatus, DesktopError> {
+    check(request.protocol)?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<Binding>().set(&app, request.chord))
+        .await
+        .map_err(|_| DesktopError::RegistrationFailed)?
+}
+
+#[tauri::command]
+pub fn open_palette(app: AppHandle, request: StatusRequest) -> Result<(), DesktopError> {
+    check(request.protocol)?;
+    desktop::palette(&app, false)
+}
+
+#[tauri::command]
+pub fn open_menu(window: tauri::WebviewWindow, request: StatusRequest) -> Result<(), DesktopError> {
+    check(request.protocol)?;
+    let menu = window
+        .try_state::<tauri::menu::Menu<tauri::Wry>>()
+        .ok_or(DesktopError::WindowUnavailable)?;
+    window.popup_menu(menu.inner())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn palette_action(app: AppHandle, request: ActionRequest) -> Result<(), DesktopError> {
+    check(request.protocol)?;
+    if request.action == PaletteAction::Dismiss {
+        desktop::dismiss(&app, true)
+    } else {
+        desktop::show(&app, Some(request.action))
+    }
 }
 
 #[cfg(test)]
@@ -60,11 +181,55 @@ mod tests {
     }
 
     #[test]
+    fn desktop_inputs_are_closed_and_versioned() {
+        assert_eq!(check(0), Err(DesktopError::UnsupportedProtocol));
+        for json in [
+            r#"{"protocol":1,"action":"future-chat"}"#,
+            r#"{"protocol":1,"action":"settings","path":"x"}"#,
+            r#"{"protocol":1,"action":"launch"}"#,
+        ] {
+            assert!(serde_json::from_str::<ActionRequest>(json).is_err());
+        }
+        assert!(serde_json::from_str::<ShortcutRequest>(
+            r#"{"protocol":1,"chord":"Ctrl+Alt+Space","extra":1}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn capabilities_isolate_palette_from_workspace() {
+        use serde_json::{json, Value};
+        let panel: Value =
+            serde_json::from_str(include_str!("../../capabilities/palette.json")).unwrap();
+        let main: Value =
+            serde_json::from_str(include_str!("../../capabilities/desktop.json")).unwrap();
+        assert_eq!(panel["windows"], json!(["palette"]));
+        assert_eq!(panel["permissions"], json!(["allow-palette-action"]));
+        assert_eq!(main["windows"], json!(["main"]));
+        assert!(!main["permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("allow-palette-action")));
+        assert!(main.get("remote").is_none() && panel.get("remote").is_none());
+    }
+
+    #[test]
     fn bindings_match() {
-        let expected = format!(
-            "// Generated by the Rust bindings_match test. Do not edit.\nexport {}\nexport {}\nexport {}\n",
-            StatusRequest::decl(), HostStatus::decl(), StatusError::decl()
-        );
+        let mut expected =
+            String::from("// Generated by the Rust bindings_match test. Do not edit.\n");
+        for binding in [
+            StatusRequest::decl(),
+            HostStatus::decl(),
+            StatusError::decl(),
+            DesktopError::decl(),
+            ShortcutStatus::decl(),
+            DesktopStatus::decl(),
+            ShortcutRequest::decl(),
+            PaletteAction::decl(),
+            ActionRequest::decl(),
+        ] {
+            expected.push_str(&format!("export {binding}\n"));
+        }
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/shared/ipc/bindings.ts");
         if std::env::var("NEXUS_WRITE_BINDINGS").as_deref() == Ok("1") {

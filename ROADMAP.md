@@ -2,7 +2,7 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
-M1 has passed local T1 verification on the development PC. The [evidence ledger](PROGRESS.md) distinguishes the installer build from future installation testing. M2 remains unstarted.
+M1 has passed local T1 verification on the development PC. M2 (`v0.2.0`) has passed automated checks and is pending interactive T2 Windows verification. The [evidence ledger](PROGRESS.md) distinguishes automated checks and installer builds from interactive and clean-profile installation testing.
 
 ## Release promise
 
@@ -35,6 +35,22 @@ See [acceptance cases](tests/README.md) for the procedures. M1 establishes the h
 - **Day 8 onward** reserves time for defects and packaging. No new integrations. A failing privacy, data-loss or authorization test blocks release. Missing clean-install evidence leaves a release candidate unverified.
 
 ## After the ten-day target
+
+### Committed post-MVP product requirements
+
+These capabilities define NEXUS's long-term identity as a JARVIS-inspired personal desktop AI assistant and are committed post-MVP product requirements (not implemented during M1–M10):
+
+- Automatic multilingual detection and same-language responses.
+- Natural Hindi, English and Hinglish code-switching.
+- Real-time bidirectional voice conversations.
+- Wake-word activation and interruptible speech.
+- Permission-controlled live screen awareness and visual understanding.
+- Context-aware computer and application control.
+- Persistent intelligent memory.
+- Proactive assistance and user-approved automation.
+- Local-first processing, privacy controls and auditability.
+
+### Phased post-MVP rollout
 
 | Priority | Extension | Entry condition |
 | --- | --- | --- |

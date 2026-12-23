@@ -1,5 +1,7 @@
 import { ListChecks, ShieldCheck, SlidersHorizontal } from 'lucide-react'
 import type { Session } from '../../app/useSession'
+import { ShortcutEditor } from './ShortcutEditor'
+import type { ShortcutStatus } from '../../shared/ipc/bindings'
 
 export function Activity({ events }: Pick<Session, 'events'>) {
   return (
@@ -25,16 +27,20 @@ export function Settings({
   session,
   reduced,
   toggle,
+  shortcut,
+  update,
 }: {
   session: Session
   reduced: boolean
   toggle: () => void
+  shortcut: ShortcutStatus | undefined
+  update: (status: ShortcutStatus) => void
 }) {
   const { diagnostic, verify, host } = session
   return (
     <section className="page">
       <h1>Settings</h1>
-      <p>Preferences apply to this session.</p>
+      {shortcut && <ShortcutEditor status={shortcut} update={update} />}
       <h3>
         <SlidersHorizontal />
         Appearance
@@ -51,7 +57,7 @@ export function Settings({
           <span />
         </button>
       </div>
-      <p>When off, NEXUS follows Windows motion preferences.</p>
+      <p>This session only. When off, NEXUS follows Windows motion preferences.</p>
       <h3>
         <ShieldCheck />
         Permissions

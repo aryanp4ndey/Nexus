@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "NEXUS desktop workspace"
@@ -9,9 +9,13 @@ description = "NEXUS desktop workspace"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
-tauri = { version = "2.11", features = [] }
+tauri = { version = "2.11", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 serde_json = "1"
 ts-rs = "11"

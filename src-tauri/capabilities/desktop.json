@@ -1,10 +1,14 @@
 {
   "identifier": "desktop",
-  "description": "Read NEXUS runtime status and operate the main window chrome.",
+  "description": "Status, workspace command channel, shortcut preferences, palette entry and main window chrome.",
   "windows": ["main"],
   "platforms": ["windows"],
   "permissions": [
     "allow-get-status",
+    "allow-connect-workspace",
+    "allow-set-shortcut",
+    "allow-open-palette",
+    "allow-open-menu",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",

@@ -2,13 +2,13 @@
 
 **Approved MVP design · Windows 11 x64 · 2026-12-23**
 
-## Desktop foundation in v0.1.0
+## Desktop foundation and M2 palette in v0.2.0
 
-The M1 preview implements the expanded shell only. Local React state owns the draft, two panel modes, motion preference and up to 50 session events. Copy is an explicit clipboard write through the webview. There is no database, model transport, background monitor or action broker yet.
+The M1 preview established the expanded shell (`main`). M2 (`v0.2.0`) adds a dedicated floating `palette` window, single-instance focus recovery, configurable global shortcut (`Ctrl+Alt+Space` default), and a system tray (`Show NEXUS`, `Open command palette`, `Open settings`, `Quit NEXUS`). Local React state still owns the draft, motion preference, and up to 50 session events. There is no database, model transport, background monitor, or action broker yet.
 
-The sole custom command is `get_status({ request: { protocol: 1 } })`. Rust denies unknown request fields and unsupported protocol versions. The response includes build version, mode, OS, architecture, available parallelism and process ID. Available parallelism is an OS scheduling hint, independent of live load. The Rust suite compares generated ts-rs declarations with the checked-in TypeScript contract.
+IPC commands (`protocol: 1`) are `get_status`, `connect_workspace`, `set_shortcut`, `open_palette`, `palette_action`, and `open_menu`. Rust denies unknown request fields and unsupported protocol versions. The Rust suite compares generated ts-rs declarations with [bindings.ts](src/shared/ipc/bindings.ts) and verifies capability isolation between `main` ([desktop.json](src-tauri/capabilities/desktop.json)) and `palette` ([palette.json](src-tauri/capabilities/palette.json)).
 
-The Windows capability grants this command and five window operations to the local main window. Settings deliberately requests an unlisted, read-only title operation to verify denial. Activity is an in-memory diagnostic view. It provides no durable audit guarantees.
+The `palette` capability grants only `allow-palette-action` (`dismiss` or built-in workspace navigation/panel actions). The `main` capability grants workspace/window commands and deliberately excludes `window.title()` (verified by Settings' negative check) and `allow-palette-action`. Shortcut preferences are currently stored atomically in `<app_config_dir>/palette-shortcut.txt` so startup registration does not depend on storage initialization; in M4, SQLite `preferences` should either migrate this file or explicitly retain it as pre-DB bootstrap state. Note that [desktop.rs](src-tauri/src/desktop.rs) currently calls `app.manage(menu)` by `Menu<Wry>` type; if future features add additional native menus, wrap them in distinct newtype structs to prevent state type collisions.
 
 The native navigation handler permits the root document and index.html at the exact development or release origin for the current build. Production uses `https://tauri.localhost` with packaged assets and a CSP limited to local resources and IPC. Development also allows Vite's local hot reload. Subsequent sections describe the target architecture.
 
@@ -45,7 +45,7 @@ The webview can request a proposal. Only the Rust broker can authorize and launc
 | --- | --- | --- |
 | Tauri 2, Rust MSVC and WebView2 | Reuse Windows rendering and keep native access in Rust | Runtime differences and IPC complexity require real Windows testing |
 | React, strict TypeScript, Vite, Tailwind and Motion | Fast UI iteration with shared tokens and controlled transitions | Avoid a second state framework initially. Profile rerenders during token streams |
-| One crate and one window with two layouts | Shared state, focus and lifecycle with fewer permission boundaries | Resizing and focus restoration need DPI and shortcut tests |
+| One crate and two isolated windows (`main` and `palette`) | Shared Rust state and lifecycle with strict capability isolation (`palette` has `allow-palette-action` only) | Positioning, DPI clamping and Win32 foreground focus restoration need real Windows shortcut tests |
 | Direct Rust HTTP adapter to Ollama | No hosted key, Python runtime or duplicated model manager | The user installs Ollama. Treat version mismatch, missing models and slow starts as normal states |
 | Bundled SQLite with rusqlite | Transactional history, policy and audit in one local file | Synchronous queries need an isolated worker. Bundled SQLite updates ship with app releases |
 | Windows counters and optional NVML | Real data on the assessed hardware without a monitoring service | Vendor-specific GPU coverage. Report unsupported adapters honestly |
@@ -56,7 +56,7 @@ No backend server, cloud account, vector database, scheduler or background Pytho
 
 ## Interface and interaction
 
-Use one resizable window with a compact palette and expanded workspace. Start visible, single-instance. A second start focuses the first window. Register a configurable global shortcut from Rust, initially Ctrl+Alt+Space. Show collisions and offer rebinding. Provide a tray Open and Quit when hiding the window. Keep normal taskbar access until a recovery path exists.
+Use a resizable workspace window (`main`) and a dedicated floating palette window (`palette`). Start visible, single-instance. A second start focuses the first window. Register a configurable global shortcut from Rust, initially Ctrl+Alt+Space (stored in `palette-shortcut.txt` until M4 evaluates migration). Show collisions and offer rebinding. Provide a tray Open and Quit when hiding the window. Keep normal taskbar access until a recovery path exists.
 
 - **Palette** starts around 640 logical pixels wide, clamped to the active work area. Search ranks exact, prefix and substring matches deterministically. Arrow keys move selection, Enter opens a result and Escape backs out. Asking AI is a distinct choice. Text never implicitly launches an app.
 - **Workspace** uses a narrow thread list, a readable central conversation and a collapsible system inspector. At narrow widths open one secondary pane at a time. Keep the composer and Stop control reachable during long responses.
@@ -129,7 +129,7 @@ Store conversations until the user deletes them. Label local storage clearly on 
 
 SQLite is plaintext within the user's OS profile. The audit trail helps reconstruct actions but cannot resist a user who edits the database directly. Stronger at-rest protection, audit export and tamper resistance need separate designs. No usage telemetry, remote fonts, automatic crash uploads or silent network fallback.
 
-## Failure containment and extensions
+## Failure containment and post-MVP identity
 
 | Condition | Behavior |
 | --- | --- |
@@ -139,6 +139,4 @@ SQLite is plaintext within the user's OS profile. The audit trail helps reconstr
 | Storage locked, full or incompatible | Report the failing operation. Preserve data, stop write-dependent work and never bypass approval logging |
 | Untrusted text suggests an action | Display inert text only. Any action starts through the independent catalog |
 
-After release, voice input can produce a reviewable draft through a push-to-talk adapter. TTS can consume only a user-selected answer. Screen understanding requires explicit capture selection, preview and separate consent to send to a verified local vision model. Discard image bytes after use. Exclude screen text from authorization.
-
-Opt-in memory would store user-approved facts with provenance and deletion controls. A workflow could store ordered catalog actions with a dry run, per-step approvals and stop-on-failure. A developer terminal would need separate workspace scoping, process isolation and a dedicated threat review. None of these extensions inherits permission through chat.
+Beyond the ten-day MVP, NEXUS's long-term identity as a JARVIS-inspired personal desktop AI assistant commits to the capabilities formalized in [ROADMAP.md](ROADMAP.md#committed-post-mvp-product-requirements) (multilingual Hindi/English/Hinglish code-switching, real-time bidirectional voice with wake-word and interruption, permissioned live screen awareness, context-aware computer control, persistent memory, and proactive user-approved automation), all built on local-first processing, privacy controls, and auditability. None of these extensions inherits permission through chat.
