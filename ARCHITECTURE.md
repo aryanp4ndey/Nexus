@@ -2,11 +2,17 @@
 
 **Approved MVP design · Windows 11 x64 · 2026-12-23**
 
-## Local AI, persistence, monitoring, palette and desktop foundation in v0.5.0
+## Assistant workspace, local AI, persistence, monitoring, palette and desktop foundation in v0.6.0
 
-The M1–M5 implementation provides the `main` workspace window, dedicated floating `palette` window, single-instance focus recovery, configurable global shortcut, system tray, live system monitoring (`src-tauri/src/monitor/`), SQLite persistence (`src-tauri/src/storage/`), and the local Ollama AI engine (`src-tauri/src/chat/`). The M6 chat workspace UI and M7 action broker are not wired yet.
+The M1–M6 implementation delivers the complete interactive desktop assistant: `main` workspace window with [ChatWorkspace.tsx](src/features/chat/ChatWorkspace.tsx), dedicated floating `palette` window, single-instance focus recovery, configurable global shortcut, system tray, live system monitoring (`src-tauri/src/monitor/`), SQLite persistence (`src-tauri/src/storage/`), and the local Ollama AI engine (`src-tauri/src/chat/`). The M7 action broker is not implemented yet.
 
-IPC commands (`protocol: 1`) include host status, desktop/palette controls, live metrics streaming (`subscribe_metrics`, `unsubscribe_metrics`), storage operations, and local AI commands (`list_models`, `start_chat`, `cancel_chat`). Rust denies unknown request fields and unsupported protocol versions. The Rust suite compares generated ts-rs declarations with [bindings.ts](src/shared/ipc/bindings.ts) and verifies capability isolation between `main` ([desktop.json](src-tauri/capabilities/desktop.json)) and `palette` ([palette.json](src-tauri/capabilities/palette.json)).
+IPC commands (`protocol: 1`) include host status, desktop/palette controls, live metrics streaming (`subscribe_metrics`, `unsubscribe_metrics`), storage operations (`get_storage_status`, `get_preferences`, `set_preference`, `list_audit`, `list_threads`, `read_thread`, `delete_thread`, `rename_thread`, `create_backup`, `restore_backup`), and local AI commands (`list_models`, `preview_snapshot`, `start_chat`, `cancel_chat`). Rust denies unknown request fields and unsupported protocol versions. The Rust suite compares generated ts-rs declarations with [bindings.ts](src/shared/ipc/bindings.ts) and verifies capability isolation between `main` ([desktop.json](src-tauri/capabilities/desktop.json)) and `palette` ([palette.json](src-tauri/capabilities/palette.json)).
+
+### Assistant workspace (`src/features/chat/`)
+
+- **Lifecycle & state ownership**: [useChat.ts](src/features/chat/useChat.ts) lives in [App.tsx](src/app/App.tsx) so navigating to Settings/Activity/Inspector or switching threads does not cancel active generation. Events arriving before `start_chat` returns `requestId` are buffered, stale `requestId`s are ignored, and `delete_thread` is blocked at both UI and Rust (`StorageError::Busy`) while a thread is generating.
+- **Safe Markdown & snapshot consistency**: [MarkdownContent.tsx](src/features/chat/MarkdownContent.tsx) renders untrusted model output via `react-markdown` + `remark-gfm` + `prism-react-renderer` with no raw HTML, no `dangerouslySetInnerHTML`, blocked `<img>` tags, inert links, and copyable code blocks. [preview_snapshot](src-tauri/src/ipc/mod.rs) freezes a server-held `snapshotId` so the previewed sanitized snapshot matches the exact payload submitted to `start_chat`.
+- **Model residency**: `keep_alive` defaults to `5m` (`Unload`, `1m`, `5m`, `15m`), validated at the Rust boundary via `KeepAliveOption`. `gemma4:12b` is recommended when installed, while preserving explicit user selection.
 
 ### Local AI engine (`src-tauri/src/chat/`)
 

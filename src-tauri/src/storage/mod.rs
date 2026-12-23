@@ -20,7 +20,7 @@ use std::{
 };
 use types::{
     AuditEventRecord, AuditPage, BackupSummary, MessageStatus, PreferenceKey, PreferencesSnapshot,
-    StorageError, StorageHealth, StorageStatus, ThreadDetail, ThreadPage,
+    StorageError, StorageHealth, StorageStatus, ThreadDetail, ThreadPage, ThreadSummary,
 };
 
 const QUEUE_CAPACITY: usize = 64;
@@ -55,6 +55,11 @@ enum Command {
     DeleteThread {
         id: String,
         reply: SyncSender<Result<bool, StorageError>>,
+    },
+    RenameThread {
+        id: String,
+        title: String,
+        reply: SyncSender<Result<ThreadSummary, StorageError>>,
     },
     CreateBackup(SyncSender<Result<BackupSummary, StorageError>>),
     RestoreBackup {
@@ -172,6 +177,10 @@ impl Storage {
 
     pub fn delete_thread(&self, id: String) -> Result<bool, StorageError> {
         self.call(|reply| Command::DeleteThread { id, reply })
+    }
+
+    pub fn rename_thread(&self, id: String, title: String) -> Result<ThreadSummary, StorageError> {
+        self.call(|reply| Command::RenameThread { id, title, reply })
     }
 
     pub fn create_backup(&self) -> Result<BackupSummary, StorageError> {
@@ -518,6 +527,11 @@ fn worker_main(db_path: PathBuf, receiver: mpsc::Receiver<Command>) {
             Command::DeleteThread { id, reply } => {
                 let res = require_conn(&mut state)
                     .and_then(|conn| repositories::delete_thread(conn, &id));
+                let _ = reply.send(res);
+            }
+            Command::RenameThread { id, title, reply } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::rename_thread(conn, &id, &title, &utc_now()));
                 let _ = reply.send(res);
             }
             Command::CreateBackup(reply) => {

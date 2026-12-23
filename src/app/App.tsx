@@ -15,7 +15,8 @@ import { useSession } from './useSession'
 import { Inspector } from '../features/system/Inspector'
 import { useMetrics } from '../features/system/useMetrics'
 import { Settings, Activity } from '../features/session/Views'
-import { Assistant } from '../features/assistant/Assistant'
+import { ChatWorkspace } from '../features/chat/ChatWorkspace'
+import { useChat } from '../features/chat/useChat'
 import { desktopWindow } from '../shared/ipc/window'
 import { connectWorkspace, openPalette } from '../shared/ipc/desktop'
 import { getPreferences, getStorageStatus, listAudit, setPreference } from '../shared/ipc/storage'
@@ -39,9 +40,9 @@ export function App() {
   const [inspector, setInspector] = useState(true)
   const [overlay, setOverlay] = useState<'nav' | 'system' | null>(null)
   const [page, setPage] = useState<Page>('Assistant')
-  const [draft, setDraft] = useState('')
   const [reduced, setReduced] = useState(false)
   const [storage, setStorage] = useState<StorageStatus | null>(null)
+  const [savedModel, setSavedModel] = useState<string | null>(null)
   const [prefStatus, setPrefStatus] = useState<'idle' | 'saved' | 'error'>('idle')
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([])
   const trigger = useRef<HTMLButtonElement | null>(null)
@@ -62,7 +63,13 @@ export function App() {
   const onError = useCallback(() => setError(true), [])
   const session = useSession()
   const { refresh } = session
-  const metrics = useMetrics(!!session.host && desktopWindow?.label === 'main')
+  const mainReady = !!session.host && desktopWindow?.label === 'main'
+  const metrics = useMetrics(mainReady)
+  const chat = useChat({
+    hostReady: mainReady,
+    storageHealth: storage?.health ?? null,
+    savedModel,
+  })
   const [desktop, setDesktop] = useState<DesktopStatus>()
   const dispatch = useRef<(action: PaletteAction) => void>(() => {})
   useEffect(() => {
@@ -103,7 +110,10 @@ export function App() {
         setStorage(s)
         if (s.health === 'healthy') {
           void getPreferences()
-            .then((prefs) => setReduced(prefs.reducedMotion))
+            .then((prefs) => {
+              setReduced(prefs.reducedMotion)
+              setSavedModel(prefs.selectedModel)
+            })
             .catch(() => {})
           void listAudit(50, 0)
             .then((p) => setAuditEvents(p.events))
@@ -260,7 +270,7 @@ export function App() {
               transition={{ duration: 0.16 }}
             >
               {page === 'Assistant' ? (
-                <Assistant text={draft} edit={setDraft} />
+                <ChatWorkspace chat={chat} storageHealthy={storage?.health === 'healthy'} />
               ) : page === 'Activity' ? (
                 <Activity events={session.events} audit={auditEvents} />
               ) : (

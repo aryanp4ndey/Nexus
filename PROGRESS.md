@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M5 local AI engine complete locally (v0.5.0)** — M2 startup collision retry remains open. M6 has not started.
+**2026-12-23 · M6 assistant workspace complete locally (v0.6.0)** — M2 startup collision retry remains open. M7 has not started.
 
 ## M0 · Planning and assessment
 
@@ -83,12 +83,23 @@ Implemented the loopback-only Ollama client (`src-tauri/src/chat/`), `/api/show`
 | Live Ollama `0.40.25` & cancellation | Direct Ollama API benchmarks (`qwen3.5:4b`, `gemma4:12b`, `qwen3:14b`) on RTX 5060 Ti (`16,311 MiB` VRAM) and mid-stream HTTP abort (`4.75 s` after 6 chunks, clean `OK` follow-up at `83.8 ms` TTFT). Note: small synthetic prompt set is not a comprehensive model-quality evaluation. `gemma4:12b` is recorded as the recommended default (not a hardcoded mandatory dependency). End-to-end interactive NEXUS chat workspace verification is deferred to M6 |
 | Packaging (`v0.5.0`) | `pnpm installer` built [NEXUS_0.5.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.5.0_x64-setup.exe) (`3.23 MiB`). SHA-256: `02892ADAF6C013DB5A9B3029BE0D7AB1A4E73E0FF1C89DFB872A3C89A80DC688`. `Get-AuthenticodeSignature` returned `NotSigned` |
 
+## M6 · 2026-12-23 · Assistant workspace
+
+Implemented [ChatWorkspace.tsx](src/features/chat/ChatWorkspace.tsx), [ThreadList.tsx](src/features/chat/ThreadList.tsx), [MessageList.tsx](src/features/chat/MessageList.tsx), [MarkdownContent.tsx](src/features/chat/MarkdownContent.tsx), [Composer.tsx](src/features/chat/Composer.tsx), and [useChat.ts](src/features/chat/useChat.ts) with `react-markdown`, `remark-gfm`, and `prism-react-renderer` (offline, no raw HTML/remote images/active links), `rename_thread`, active-thread delete protection, `KeepAliveOption` (`5m` default), frozen `preview_snapshot` / `snapshotId` consistency, and `gemma4:12b` recommendation.
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (7 files, 24 tests, including `MarkdownContent.test.tsx` and `ChatWorkspace.test.tsx`), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (31 unit tests passed; 1 manual test `shortcut_probe::reserve_default` and 1 live Ollama probe ignored) passed |
+| Packaging (`v0.6.0`) | `pnpm installer` built [NEXUS_0.6.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.6.0_x64-setup.exe) (`3.32 MiB`). SHA-256: `5D339A985FDFCC3CADCF7E306D0A1360C17AF4FE9362BADDD7060ED5D0729948`. `Get-AuthenticodeSignature` returned `NotSigned` |
+| Interactive T6 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.6.0`): `gemma4:12b (Recommended)` selected by default; English, Devanagari Hindi, and Hinglish streamed cleanly with syntax-highlighted Rust copy; `Attach snapshot` previewed sanitized metrics and grounded the reply; **Stop** mid-stream preserved partial `interrupted` response; thread rename, restart persistence, and confirmed **Delete** passed. Measured 5 s **idle** overhead: `0.01%` NEXUS CPU, `183.9 MiB` NEXUS process-tree working set (`nexus.exe` + WebView2), and `117.7 MiB` Ollama working set separately (application-level cold/warm TTFT, active-generation resource usage, and long-response benchmarks remain scheduled for T8) |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
 - Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
-- Next proposed work is M6 connecting the chat workspace UI, thread list, and reviewed system snapshot attachment to the M5 engine. Review the source license and signing strategy before distribution.
+- Next proposed work is M7 fixed app launch catalog, native confirmation prompts, policy, and audit trail. Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

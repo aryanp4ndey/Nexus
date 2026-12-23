@@ -3,6 +3,7 @@ import type {
   CancelChatRequest,
   ChatEvent,
   OllamaStatus,
+  SnapshotPreview,
   StartChatRequest,
   StartChatResponse,
   StatusRequest,
@@ -14,6 +15,12 @@ export function listModels() {
   if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
   const request: StatusRequest = { protocol: PROTOCOL }
   return invoke<OllamaStatus>('list_models', { request })
+}
+
+export function previewSnapshot() {
+  if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
+  const request: StatusRequest = { protocol: PROTOCOL }
+  return invoke<SnapshotPreview>('preview_snapshot', { request })
 }
 
 export function startChat(

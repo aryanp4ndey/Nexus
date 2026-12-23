@@ -5,10 +5,15 @@ import type {
   PageRequest,
   PreferenceKey,
   PreferencesSnapshot,
+  RenameThreadRequest,
   RestoreBackupRequest,
   SetPreferenceRequest,
   StatusRequest,
   StorageStatus,
+  ThreadDetail,
+  ThreadIdRequest,
+  ThreadPage,
+  ThreadSummary,
 } from './bindings'
 
 const PROTOCOL = 1
@@ -45,4 +50,28 @@ export function restoreBackup(name: string) {
   if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
   const request: RestoreBackupRequest = { protocol: PROTOCOL, name }
   return invoke<StorageStatus>('restore_backup', { request })
+}
+
+export function listThreads(limit = 50, offset = 0) {
+  if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
+  const request: PageRequest = { protocol: PROTOCOL, limit, offset }
+  return invoke<ThreadPage>('list_threads', { request })
+}
+
+export function readThread(id: string) {
+  if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
+  const request: ThreadIdRequest = { protocol: PROTOCOL, id }
+  return invoke<ThreadDetail>('read_thread', { request })
+}
+
+export function deleteThread(id: string) {
+  if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
+  const request: ThreadIdRequest = { protocol: PROTOCOL, id }
+  return invoke<boolean>('delete_thread', { request })
+}
+
+export function renameThread(id: string, title: string) {
+  if (!isTauri()) return Promise.reject(new Error('Desktop host unavailable'))
+  const request: RenameThreadRequest = { protocol: PROTOCOL, id, title }
+  return invoke<ThreadSummary>('rename_thread', { request })
 }

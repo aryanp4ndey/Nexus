@@ -9,7 +9,7 @@ use crate::{
 };
 use ollama::{ChatOptions, ChatRequestBody, OllamaClient};
 use prompt::{
-    build_context, format_sanitized_snapshot, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
+    build_context, build_snapshot_preview, DEFAULT_NUM_CTX, DEFAULT_NUM_PREDICT,
     DEFAULT_TEMPERATURE,
 };
 use std::{
@@ -22,22 +22,33 @@ use std::{
 use stream::{NdjsonParser, ParsedFrame};
 use tauri::ipc::Channel;
 use tokio::sync::watch;
-use types::{ChatError, ChatEvent, OllamaStatus, StartChatResponse};
+use types::{
+    ChatError, ChatEvent, KeepAliveOption, OllamaStatus, SnapshotPreview, StartChatResponse,
+};
 
 const FIRST_DATA_TIMEOUT: Duration = Duration::from_secs(120);
 const INACTIVITY_TIMEOUT: Duration = Duration::from_secs(30);
 const TOTAL_GENERATION_TIMEOUT: Duration = Duration::from_secs(300);
 const PERSIST_BATCH_INTERVAL: Duration = Duration::from_millis(500);
 const PERSIST_BATCH_BYTES: usize = 512;
+const SNAPSHOT_TTL: Duration = Duration::from_secs(120);
+
+struct ApprovedSnapshot {
+    id: String,
+    summary: String,
+    created_at: Instant,
+}
 
 struct ActiveGeneration {
     request_id: String,
+    thread_id: String,
     cancel: watch::Sender<bool>,
 }
 
 pub struct ChatEngine {
     client: Arc<OllamaClient>,
     active: Arc<Mutex<Option<ActiveGeneration>>>,
+    approved_snapshot: Mutex<Option<ApprovedSnapshot>>,
     next_id: AtomicU64,
     shutting_down: AtomicBool,
 }
@@ -51,9 +62,33 @@ impl ChatEngine {
         Ok(Self {
             client: Arc::new(client),
             active: Arc::new(Mutex::new(None)),
+            approved_snapshot: Mutex::new(None),
             next_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
         })
+    }
+
+    pub fn is_thread_active(&self, thread_id: &str) -> bool {
+        self.active
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|a| a.thread_id == thread_id))
+            .unwrap_or(false)
+    }
+
+    pub fn preview_snapshot(&self, monitor: &Monitor) -> Result<SnapshotPreview, ChatError> {
+        let snap = monitor
+            .latest_snapshot()
+            .map_err(|_| ChatError::InvalidInput)?;
+        let id = format!("snap-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let preview = build_snapshot_preview(id.clone(), &snap).ok_or(ChatError::InvalidInput)?;
+        let mut guard = self.approved_snapshot.lock().map_err(|_| ChatError::Busy)?;
+        *guard = Some(ApprovedSnapshot {
+            id,
+            summary: preview.summary.clone(),
+            created_at: Instant::now(),
+        });
+        Ok(preview)
     }
 
     pub async fn list_models(&self) -> OllamaStatus {
@@ -64,11 +99,11 @@ impl ChatEngine {
     pub async fn start_chat(
         &self,
         storage: Option<Arc<Storage>>,
-        monitor: Option<&Monitor>,
         model: String,
         thread_id: Option<String>,
         prompt: String,
-        attach_snapshot: bool,
+        snapshot_id: Option<String>,
+        keep_alive: Option<KeepAliveOption>,
         channel: Channel<ChatEvent>,
     ) -> Result<StartChatResponse, ChatError> {
         if self.shutting_down.load(Ordering::Acquire) {
@@ -90,19 +125,29 @@ impl ChatEngine {
             .find(|m| m.name == model)
             .ok_or(ChatError::ModelNotFound)?;
 
-        let snapshot_text = if attach_snapshot {
-            monitor
-                .and_then(|m| m.latest_snapshot().ok())
-                .and_then(|s| format_sanitized_snapshot(&s))
+        let snapshot_text = if let Some(expected_id) = snapshot_id {
+            let mut guard = self.approved_snapshot.lock().map_err(|_| ChatError::Busy)?;
+            match guard.take() {
+                Some(snap)
+                    if snap.id == expected_id && snap.created_at.elapsed() <= SNAPSHOT_TTL =>
+                {
+                    Some(snap.summary)
+                }
+                _ => return Err(ChatError::InvalidInput),
+            }
         } else {
             None
         };
 
         let seq_id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req_id = format!("chat-{seq_id}");
-        let tid = thread_id.unwrap_or_else(|| format!("thread-{seq_id}"));
-        let user_msg_id = format!("msg-u-{seq_id}");
-        let assistant_msg_id = format!("msg-a-{seq_id}");
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let req_id = format!("chat-{ts_ms}-{seq_id}");
+        let tid = thread_id.unwrap_or_else(|| format!("thread-{ts_ms}-{seq_id}"));
+        let user_msg_id = format!("msg-u-{ts_ms}-{seq_id}");
+        let assistant_msg_id = format!("msg-a-{ts_ms}-{seq_id}");
 
         let history = if let Some(store) = &storage {
             match store.read_thread(tid.clone()) {
@@ -144,6 +189,7 @@ impl ChatEngine {
             }
             *guard = Some(ActiveGeneration {
                 request_id: req_id.clone(),
+                thread_id: tid.clone(),
                 cancel: cancel_tx,
             });
         }
@@ -153,6 +199,12 @@ impl ChatEngine {
             messages: built.messages,
             stream: true,
             think: model_info.supports_thinking.then_some(false),
+            keep_alive: Some(
+                keep_alive
+                    .unwrap_or(KeepAliveOption::FiveMinutes)
+                    .as_ollama_str()
+                    .to_owned(),
+            ),
             options: ChatOptions {
                 num_ctx: DEFAULT_NUM_CTX,
                 num_predict: DEFAULT_NUM_PREDICT,
@@ -277,7 +329,7 @@ async fn stream_loop(
                     return ChatEvent::Failed {
                         request_id: request_id.to_owned(),
                         error: e,
-                        message: "Could not start local model generation.".into(),
+                        message: format!("Could not start local model generation ({e:?})."),
                         persisted,
                     };
                 }
@@ -595,6 +647,7 @@ mod tests {
                 messages: vec![],
                 stream: true,
                 think: Some(false),
+                keep_alive: None,
                 options: ChatOptions {
                     num_ctx: 4096,
                     num_predict: 128,
@@ -675,6 +728,41 @@ mod tests {
                     ..
                 }
             ));
+        });
+    }
+
+    #[test]
+    #[ignore = "live local Ollama probe"]
+    fn live_ollama_stream_probe() {
+        tauri::async_runtime::block_on(async {
+            let client = OllamaClient::new().unwrap();
+            let status = client.discover_models().await;
+            println!(
+                "status: available={}, models={}",
+                status.available,
+                status.models.len()
+            );
+            let body = ChatRequestBody {
+                model: "gemma4:12b".into(),
+                messages: vec![prompt::OllamaMessage {
+                    role: "user".into(),
+                    content: "hi".into(),
+                }],
+                stream: true,
+                think: Some(false),
+                keep_alive: Some("5m".into()),
+                options: ChatOptions {
+                    num_ctx: 4096,
+                    num_predict: 32,
+                    temperature: 0.7,
+                },
+            };
+            let res = client.start_stream(&body).await;
+            println!("start_stream ok={}", res.is_ok());
+            if let Err(e) = &res {
+                println!("start_stream err={e:?}");
+            }
+            assert!(res.is_ok());
         });
     }
 }

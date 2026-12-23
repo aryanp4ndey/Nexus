@@ -1,4 +1,35 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAliveOption {
+    Unload,
+    OneMinute,
+    FiveMinutes,
+    FifteenMinutes,
+}
+
+impl KeepAliveOption {
+    pub fn as_ollama_str(self) -> &'static str {
+        match self {
+            Self::Unload => "0",
+            Self::OneMinute => "1m",
+            Self::FiveMinutes => "5m",
+            Self::FifteenMinutes => "15m",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPreview {
+    pub snapshot_id: String,
+    pub sampled_at_utc: String,
+    pub summary: String,
+    pub has_stale_or_unavailable: bool,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]

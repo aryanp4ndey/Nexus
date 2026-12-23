@@ -1,4 +1,4 @@
-use super::types::ChatError;
+use super::types::{ChatError, SnapshotPreview};
 use crate::{
     monitor::types::{FieldStatus, MetricsSnapshot},
     storage::types::{MessageRecord, MessageRole, MessageStatus},
@@ -35,6 +35,20 @@ pub fn estimate_tokens(text: &str) -> u32 {
     let chars = text.chars().count() as u32;
     // Account conservatively for both ASCII/code and multi-byte Devanagari UTF-8.
     bytes.div_ceil(3).max(chars.div_ceil(2)).saturating_add(6)
+}
+
+pub fn build_snapshot_preview(id: String, snapshot: &MetricsSnapshot) -> Option<SnapshotPreview> {
+    let sample = snapshot.latest.as_ref()?;
+    let summary = format_sanitized_snapshot(snapshot)?;
+    let has_stale_or_unavailable = [sample.cpu.status, sample.memory.status, sample.gpu.status]
+        .iter()
+        .any(|s| *s != FieldStatus::Ok);
+    Some(SnapshotPreview {
+        snapshot_id: id,
+        sampled_at_utc: sample.sampled_at_utc.clone(),
+        summary,
+        has_stale_or_unavailable,
+    })
 }
 
 pub fn format_sanitized_snapshot(snapshot: &MetricsSnapshot) -> Option<String> {

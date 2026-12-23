@@ -1,5 +1,7 @@
 use crate::chat::{
-    types::{ChatError, ChatEvent, OllamaStatus, StartChatResponse},
+    types::{
+        ChatError, ChatEvent, KeepAliveOption, OllamaStatus, SnapshotPreview, StartChatResponse,
+    },
     ChatEngine,
 };
 use crate::monitor::{
@@ -324,7 +326,31 @@ pub async fn delete_thread(app: AppHandle, request: ThreadIdRequest) -> Result<b
     if request.protocol != PROTOCOL {
         return Err(StorageError::UnsupportedProtocol);
     }
+    if app.state::<ChatEngine>().is_thread_active(&request.id) {
+        return Err(StorageError::Busy);
+    }
     run_storage(app, move |s| s.delete_thread(request.id)).await
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameThreadRequest {
+    protocol: u8,
+    id: String,
+    title: String,
+}
+
+#[tauri::command]
+pub async fn rename_thread(
+    app: AppHandle,
+    request: RenameThreadRequest,
+) -> Result<crate::storage::types::ThreadSummary, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.rename_thread(request.id, request.title)).await
 }
 
 #[tauri::command]
@@ -358,7 +384,20 @@ pub struct StartChatRequest {
     model: String,
     thread_id: Option<String>,
     prompt: String,
-    attach_snapshot: bool,
+    snapshot_id: Option<String>,
+    keep_alive: Option<KeepAliveOption>,
+}
+
+#[tauri::command]
+pub fn preview_snapshot(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<SnapshotPreview, ChatError> {
+    if request.protocol != PROTOCOL {
+        return Err(ChatError::UnsupportedProtocol);
+    }
+    let monitor = app.state::<Monitor>();
+    app.state::<ChatEngine>().preview_snapshot(monitor.inner())
 }
 
 #[derive(Deserialize)]
@@ -391,15 +430,14 @@ pub async fn start_chat(
         return Err(ChatError::UnsupportedProtocol);
     }
     let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
-    let monitor = app.state::<Monitor>();
     app.state::<ChatEngine>()
         .start_chat(
             Some(storage),
-            Some(monitor.inner()),
             request.model,
             request.thread_id,
             request.prompt,
-            request.attach_snapshot,
+            request.snapshot_id,
+            request.keep_alive,
             stream,
         )
         .await
@@ -492,9 +530,11 @@ mod tests {
             "allow-list-threads",
             "allow-read-thread",
             "allow-delete-thread",
+            "allow-rename-thread",
             "allow-create-backup",
             "allow-restore-backup",
             "allow-list-models",
+            "allow-preview-snapshot",
             "allow-start-chat",
             "allow-cancel-chat",
         ] {
@@ -559,10 +599,13 @@ mod tests {
             SetPreferenceRequest::decl(),
             PageRequest::decl(),
             ThreadIdRequest::decl(),
+            RenameThreadRequest::decl(),
             RestoreBackupRequest::decl(),
             ChatError::decl(),
             ModelInfo::decl(),
             OllamaStatus::decl(),
+            KeepAliveOption::decl(),
+            SnapshotPreview::decl(),
             ChatEvent::decl(),
             StartChatResponse::decl(),
             StartChatRequest::decl(),

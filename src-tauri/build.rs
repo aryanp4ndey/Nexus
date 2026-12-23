@@ -15,9 +15,11 @@ fn main() {
         "list_threads",
         "read_thread",
         "delete_thread",
+        "rename_thread",
         "create_backup",
         "restore_backup",
         "list_models",
+        "preview_snapshot",
         "start_chat",
         "cancel_chat",
     ]);

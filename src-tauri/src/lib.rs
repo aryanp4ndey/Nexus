@@ -101,9 +101,11 @@ pub fn run() {
             ipc::list_threads,
             ipc::read_thread,
             ipc::delete_thread,
+            ipc::rename_thread,
             ipc::create_backup,
             ipc::restore_backup,
             ipc::list_models,
+            ipc::preview_snapshot,
             ipc::start_chat,
             ipc::cancel_chat
         ])

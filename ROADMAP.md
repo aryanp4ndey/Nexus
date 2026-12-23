@@ -2,7 +2,7 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
-M1 (`T1`), M3 (`T3`), M4 (`T4`), and M5 (`T5` engine + live Ollama benchmarks) have passed local verification on the development PC; M2 (`T2`) passed automated and interactive checks except for the startup shortcut collision & Retry recovery check, which remains open. The [evidence ledger](PROGRESS.md) distinguishes automated checks, engine benchmarks, and installer builds from M6 UI wiring and clean-profile installation testing.
+M1 (`T1`), M3 (`T3`), M4 (`T4`), M5 (`T5`), and M6 (`T6`) have passed local verification on the development PC; M2 (`T2`) passed automated and interactive checks except for the startup shortcut collision & Retry recovery check, which remains open. The [evidence ledger](PROGRESS.md) distinguishes local verification and installer builds from clean-profile installation testing.
 
 ## Release promise
 

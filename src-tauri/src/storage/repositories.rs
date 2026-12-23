@@ -141,6 +141,41 @@ pub fn delete_thread(conn: &Connection, thread_id: &str) -> Result<bool, Storage
     Ok(changed > 0)
 }
 
+pub fn rename_thread(
+    conn: &Connection,
+    thread_id: &str,
+    title: &str,
+    now_utc: &str,
+) -> Result<ThreadSummary, StorageError> {
+    validate_id(thread_id)?;
+    let trimmed = title.trim();
+    if trimmed.is_empty() || trimmed.len() > 200 {
+        return Err(StorageError::InvalidInput);
+    }
+    let changed = conn
+        .execute(
+            "UPDATE threads SET title = ?1, updated_at_utc = ?2 WHERE id = ?3;",
+            params![trimmed, now_utc, thread_id],
+        )
+        .map_err(|e| map_sqlite_error(&e))?;
+    if changed == 0 {
+        return Err(StorageError::NotFound);
+    }
+    conn.query_row(
+        "SELECT id, title, created_at_utc, updated_at_utc FROM threads WHERE id = ?1;",
+        params![thread_id],
+        |row| {
+            Ok(ThreadSummary {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                created_at_utc: row.get(2)?,
+                updated_at_utc: row.get(3)?,
+            })
+        },
+    )
+    .map_err(|e| map_sqlite_error(&e))
+}
+
 #[allow(dead_code, clippy::too_many_arguments)]
 pub fn append_message(
     conn: &mut Connection,

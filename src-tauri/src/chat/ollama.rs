@@ -57,6 +57,8 @@ pub struct ChatRequestBody {
     pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub think: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<String>,
     pub options: ChatOptions,
 }
 
