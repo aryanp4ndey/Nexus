@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M3 live system monitoring complete locally (v0.3.0)** — M2 startup collision retry remains open. M4 has not started.
+**2026-12-23 · M4 SQLite persistence complete locally (v0.4.0)** — M2 startup collision retry remains open. M5 has not started.
 
 ## M0 · Planning and assessment
 
@@ -55,12 +55,23 @@ Implemented the reusable Rust monitoring worker (`src-tauri/src/monitor/`), 60-s
 | Packaging (`v0.3.0`) | `pnpm installer` built [NEXUS_0.3.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.3.0_x64-setup.exe) (`2.08 MiB`). SHA-256: `E113C35A2829877205EA9ECFDB229A814BFEEAB0BC38CCE0273263D6E711260D`. `Get-AuthenticodeSignature` returned `NotSigned` |
 | Interactive T3 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.3.0`): live CPU/RAM/sparklines matched Task Manager; `C:\` (`~52.9 GiB` free) and `D:\` (`~140.4 GiB` free) matched `Get-PSDrive`; GPU (`NVIDIA GeForce RTX 5060 Ti`, `1582 MiB / 16311 MiB`) matched `nvidia-smi`; `Live resource monitor` palette command opened Inspector; active network adapter & rates responded to transfer; hide-to-tray paused sampling and resumed cleanly without spikes; `Quit NEXUS` exited promptly. Measured main-process overhead during 1 Hz streaming: `59.3 MiB` working set, `30.7 MiB` private memory, `1.34 s` cumulative CPU time (no timed duration; timed CPU % and full process-tree memory benchmarking scheduled for T8) |
 
+## M4 · 2026-12-23 · SQLite persistence
+
+Implemented the dedicated `nexus-storage` worker (`src-tauri/src/storage/`), bounded `sync_channel` (`64`), `rusqlite` `0.44.0` (`bundled` + `backup`), `foreign_keys = ON`, `WAL`, `synchronous = FULL`, transactional migrations ([0001_init.sql](src-tauri/migrations/0001_init.sql)), repositories (`threads`, `messages`, `preferences`, `app_policy`, `audit_events`), crash recovery (`pending`/`streaming` -> `interrupted`), online backup and verified restore, bounded `Condvar` shutdown, degraded-storage UI, persistent `Always reduce motion`, and persisted `Activity` audit trail.
+
+| Verification | Observed result |
+| --- | --- |
+| Frontend | `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (5 files, 20 tests: `App.test.tsx` 7, `Palette.test.tsx` 6, `ShortcutEditor.test.tsx` 2, `Inspector.test.tsx` 3, `StorageViews.test.tsx` 2), and `pnpm build` passed |
+| Rust from `src-tauri` | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (23 unit tests passed, including migration rollback, newer-schema rejection, queue saturation, pending-write shutdown drain, backup/restore, corrupted-file preservation, and capability isolation; 1 manual test `shortcut_probe::reserve_default` ignored) passed |
+| Packaging (`v0.4.0`) | `pnpm installer` built [NEXUS_0.4.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.4.0_x64-setup.exe) (`2.92 MiB`). SHA-256: `270C078863AD518DE401CDFF0DFE37B11F1403DBBF18222CA0009045126581B1`. `Get-AuthenticodeSignature` returned `NotSigned` |
+| Interactive T4 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.4.0`, `55.0 MiB`–`56.9 MiB` working set, `31.2 MiB`–`31.5 MiB` private memory): `SQLite healthy (schema v1)` in Settings, `Always reduce motion` persisted across restart, online backup created (`nexus-backup-…db`), and disposable corrupted `nexus.db` triggered degraded alert with Retry while System inspector and Command palette stayed functional and the 22-byte corrupted file remained untouched |
+
 ## Remaining work
 
 - Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
 - Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
 - Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
-- Next proposed work is M4 SQLite persistence (`rusqlite` worker, migrations, threads/messages, policy, and audit repositories). Review the source license and signing strategy before distribution.
+- Next proposed work is M5 local model discovery, streaming Ollama transport, and cancellation. Review the source license and signing strategy before distribution.
 
 ## Tracking rule
 

@@ -3,6 +3,13 @@ use crate::monitor::{
     Monitor,
 };
 use crate::runtime::{read_status, HostStatus};
+use crate::storage::{
+    types::{
+        AuditPage, BackupSummary, PreferenceKey, PreferencesSnapshot, StorageError, StorageStatus,
+        ThreadDetail, ThreadPage,
+    },
+    Storage,
+};
 use crate::{
     desktop::{self, Desktop},
     shortcut::{Binding, ShortcutStatus},
@@ -191,6 +198,152 @@ pub fn unsubscribe_metrics(
     app.state::<Monitor>().unsubscribe(&request.subscription_id)
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetPreferenceRequest {
+    protocol: u8,
+    key: PreferenceKey,
+    value_json: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct PageRequest {
+    protocol: u8,
+    limit: u32,
+    offset: u32,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadIdRequest {
+    protocol: u8,
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBackupRequest {
+    protocol: u8,
+    name: String,
+}
+
+async fn run_storage<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&Storage) -> Result<T, StorageError> + Send + 'static,
+) -> Result<T, StorageError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let storage = app.state::<Storage>();
+        f(storage.inner())
+    })
+    .await
+    .map_err(|_| StorageError::Unavailable)?
+}
+
+#[tauri::command]
+pub async fn get_storage_status(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<StorageStatus, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, |s| s.status()).await
+}
+
+#[tauri::command]
+pub async fn get_preferences(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<PreferencesSnapshot, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, |s| s.get_preferences()).await
+}
+
+#[tauri::command]
+pub async fn set_preference(
+    app: AppHandle,
+    request: SetPreferenceRequest,
+) -> Result<PreferencesSnapshot, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| {
+        s.set_preference(request.key, request.value_json)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn list_audit(app: AppHandle, request: PageRequest) -> Result<AuditPage, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.list_audit(request.limit, request.offset)).await
+}
+
+#[tauri::command]
+pub async fn list_threads(
+    app: AppHandle,
+    request: PageRequest,
+) -> Result<ThreadPage, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.list_threads(request.limit, request.offset)).await
+}
+
+#[tauri::command]
+pub async fn read_thread(
+    app: AppHandle,
+    request: ThreadIdRequest,
+) -> Result<ThreadDetail, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.read_thread(request.id)).await
+}
+
+#[tauri::command]
+pub async fn delete_thread(app: AppHandle, request: ThreadIdRequest) -> Result<bool, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.delete_thread(request.id)).await
+}
+
+#[tauri::command]
+pub async fn create_backup(
+    app: AppHandle,
+    request: StatusRequest,
+) -> Result<BackupSummary, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, |s| s.create_backup()).await
+}
+
+#[tauri::command]
+pub async fn restore_backup(
+    app: AppHandle,
+    request: RestoreBackupRequest,
+) -> Result<StorageStatus, StorageError> {
+    if request.protocol != PROTOCOL {
+        return Err(StorageError::UnsupportedProtocol);
+    }
+    run_storage(app, move |s| s.restore_backup(request.name)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +415,22 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("allow-unsubscribe-metrics")));
+        for perm in [
+            "allow-get-storage-status",
+            "allow-get-preferences",
+            "allow-set-preference",
+            "allow-list-audit",
+            "allow-list-threads",
+            "allow-read-thread",
+            "allow-delete-thread",
+            "allow-create-backup",
+            "allow-restore-backup",
+        ] {
+            assert!(!panel["permissions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(perm)));
+        }
         assert!(main.get("remote").is_none() && panel.get("remote").is_none());
     }
 
@@ -270,6 +439,10 @@ mod tests {
         use crate::monitor::types::{
             CpuMetrics, FieldStatus, GpuMetrics, GpuSupportState, MemoryMetrics, MetricsSnapshot,
             NetworkMetrics, StorageMetrics, StorageVolume,
+        };
+        use crate::storage::types::{
+            AuditEventRecord, MessageRecord, MessageRole, MessageStatus, StorageHealth,
+            ThreadSummary,
         };
         let mut expected =
             String::from("// Generated by the Rust bindings_match test. Do not edit.\n");
@@ -296,6 +469,24 @@ mod tests {
             MetricsSnapshot::decl(),
             SubscriptionResponse::decl(),
             MonitorError::decl(),
+            StorageHealth::decl(),
+            StorageStatus::decl(),
+            StorageError::decl(),
+            MessageRole::decl(),
+            MessageStatus::decl(),
+            ThreadSummary::decl(),
+            MessageRecord::decl(),
+            ThreadPage::decl(),
+            ThreadDetail::decl(),
+            PreferenceKey::decl(),
+            PreferencesSnapshot::decl(),
+            AuditEventRecord::decl(),
+            AuditPage::decl(),
+            BackupSummary::decl(),
+            SetPreferenceRequest::decl(),
+            PageRequest::decl(),
+            ThreadIdRequest::decl(),
+            RestoreBackupRequest::decl(),
         ] {
             expected.push_str(&format!("export {binding}\n"));
         }

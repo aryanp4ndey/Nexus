@@ -8,6 +8,15 @@ fn main() {
         "open_menu",
         "subscribe_metrics",
         "unsubscribe_metrics",
+        "get_storage_status",
+        "get_preferences",
+        "set_preference",
+        "list_audit",
+        "list_threads",
+        "read_thread",
+        "delete_thread",
+        "create_backup",
+        "restore_backup",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare NEXUS resources and permissions");

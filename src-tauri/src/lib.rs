@@ -3,6 +3,7 @@ mod ipc;
 mod monitor;
 mod runtime;
 mod shortcut;
+mod storage;
 use std::sync::atomic::Ordering;
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -33,6 +34,12 @@ pub fn run() {
         .manage(desktop::Desktop::default())
         .manage(monitor::Monitor::start())
         .setup(|app| {
+            let db_path = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir())
+                .join("nexus.db");
+            app.manage(storage::Storage::open_at(db_path));
             app.manage(shortcut::Binding::init(app.handle()));
             if desktop::install_tray(app.handle()).is_err() {
                 eprintln!("Tray unavailable. Closing the main window will quit NEXUS.");
@@ -82,13 +89,23 @@ pub fn run() {
             ipc::palette_action,
             ipc::open_menu,
             ipc::subscribe_metrics,
-            ipc::unsubscribe_metrics
+            ipc::unsubscribe_metrics,
+            ipc::get_storage_status,
+            ipc::get_preferences,
+            ipc::set_preference,
+            ipc::list_audit,
+            ipc::list_threads,
+            ipc::read_thread,
+            ipc::delete_thread,
+            ipc::create_backup,
+            ipc::restore_backup
         ])
         .build(tauri::generate_context!())
         .expect("NEXUS could not start the desktop runtime")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<monitor::Monitor>().shutdown();
+                let _ = app.state::<storage::Storage>().shutdown();
                 let _ = app.global_shortcut().unregister_all();
                 app.remove_tray_by_id("nexus");
             }

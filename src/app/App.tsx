@@ -18,7 +18,13 @@ import { Settings, Activity } from '../features/session/Views'
 import { Assistant } from '../features/assistant/Assistant'
 import { desktopWindow } from '../shared/ipc/window'
 import { connectWorkspace, openPalette } from '../shared/ipc/desktop'
-import type { DesktopStatus, PaletteAction } from '../shared/ipc/bindings'
+import { getPreferences, getStorageStatus, listAudit, setPreference } from '../shared/ipc/storage'
+import type {
+  AuditEventRecord,
+  DesktopStatus,
+  PaletteAction,
+  StorageStatus,
+} from '../shared/ipc/bindings'
 
 const pages = { Assistant: Orbit, Activity: Wave, Settings: Settings2 }
 type Page = keyof typeof pages
@@ -35,6 +41,9 @@ export function App() {
   const [page, setPage] = useState<Page>('Assistant')
   const [draft, setDraft] = useState('')
   const [reduced, setReduced] = useState(false)
+  const [storage, setStorage] = useState<StorageStatus | null>(null)
+  const [prefStatus, setPrefStatus] = useState<'idle' | 'saved' | 'error'>('idle')
+  const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([])
   const trigger = useRef<HTMLButtonElement | null>(null)
   useEffect(() => {
     if (!small && overlay) setOverlay(null)
@@ -87,12 +96,50 @@ export function App() {
       }
     }
   }, [small, refresh])
+  const loadStorage = useCallback(() => {
+    if (desktopWindow?.label !== 'main') return
+    void getStorageStatus()
+      .then((s) => {
+        setStorage(s)
+        if (s.health === 'healthy') {
+          void getPreferences()
+            .then((prefs) => setReduced(prefs.reducedMotion))
+            .catch(() => {})
+          void listAudit(50, 0)
+            .then((p) => setAuditEvents(p.events))
+            .catch(() => {})
+        }
+      })
+      .catch(() => {
+        setStorage({
+          health: 'degraded',
+          schemaVersion: 0,
+          detail: 'Could not reach local database.',
+        })
+      })
+  }, [])
   useEffect(() => {
     if (desktopWindow?.label !== 'main') return
     void connectWorkspace((action) => dispatch.current(action))
       .then(setDesktop)
       .catch(onError)
-  }, [onError])
+    loadStorage()
+  }, [onError, loadStorage])
+  async function toggleReduced() {
+    const next = !reduced
+    setReduced(next)
+    if (storage?.health === 'healthy') {
+      try {
+        const updated = await setPreference('reduced_motion', JSON.stringify(next))
+        setReduced(updated.reducedMotion)
+        setPrefStatus('saved')
+      } catch {
+        setPrefStatus('error')
+      }
+    } else {
+      setPrefStatus('idle')
+    }
+  }
   const showNav = small ? overlay === 'nav' : nav
   const showSystem = small ? overlay === 'system' : inspector
   function open(target: 'nav' | 'system') {
@@ -116,6 +163,15 @@ export function App() {
             Shortcut unavailable.{' '}
             <button className="underline" onClick={() => dispatch.current('shortcut')}>
               Choose a shortcut or retry
+            </button>
+          </div>
+        )}
+        {storage && storage.health !== 'healthy' && (
+          <div role="alert">
+            Storage {storage.health.replace('_', ' ')}:{' '}
+            {storage.detail ?? 'Persisted history and settings are unavailable.'}{' '}
+            <button className="underline" onClick={loadStorage}>
+              Retry
             </button>
           </div>
         )}
@@ -206,12 +262,15 @@ export function App() {
               {page === 'Assistant' ? (
                 <Assistant text={draft} edit={setDraft} />
               ) : page === 'Activity' ? (
-                <Activity events={session.events} />
+                <Activity events={session.events} audit={auditEvents} />
               ) : (
                 <Settings
                   session={session}
                   reduced={reduced}
-                  toggle={() => setReduced(!reduced)}
+                  toggle={() => void toggleReduced()}
+                  prefStatus={prefStatus}
+                  storage={storage}
+                  onReloadStorage={loadStorage}
                   shortcut={desktop?.shortcut}
                   update={(shortcut) => setDesktop((old) => old && { ...old, shortcut })}
                 />

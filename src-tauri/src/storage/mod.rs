@@ -1,0 +1,622 @@
+pub mod migrations;
+pub mod repositories;
+pub mod types;
+
+use migrations::{
+    apply_migrations, check_integrity, map_sqlite_error, recover_interrupted_messages,
+    CURRENT_SCHEMA_VERSION,
+};
+use rusqlite::{backup::Backup, Connection, OpenFlags};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
+        Arc, Condvar, Mutex,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use types::{
+    AuditEventRecord, AuditPage, BackupSummary, PreferenceKey, PreferencesSnapshot, StorageError,
+    StorageHealth, StorageStatus, ThreadDetail, ThreadPage,
+};
+
+const QUEUE_CAPACITY: usize = 64;
+const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(3);
+
+enum Command {
+    GetStatus(SyncSender<Result<StorageStatus, StorageError>>),
+    GetPreferences(SyncSender<Result<PreferencesSnapshot, StorageError>>),
+    SetPreference {
+        key: PreferenceKey,
+        value_json: String,
+        reply: SyncSender<Result<PreferencesSnapshot, StorageError>>,
+    },
+    ListAudit {
+        limit: u32,
+        offset: u32,
+        reply: SyncSender<Result<AuditPage, StorageError>>,
+    },
+    AppendAudit {
+        event: AuditEventRecord,
+        reply: SyncSender<Result<(), StorageError>>,
+    },
+    ListThreads {
+        limit: u32,
+        offset: u32,
+        reply: SyncSender<Result<ThreadPage, StorageError>>,
+    },
+    ReadThread {
+        id: String,
+        reply: SyncSender<Result<ThreadDetail, StorageError>>,
+    },
+    DeleteThread {
+        id: String,
+        reply: SyncSender<Result<bool, StorageError>>,
+    },
+    CreateBackup(SyncSender<Result<BackupSummary, StorageError>>),
+    RestoreBackup {
+        name: String,
+        reply: SyncSender<Result<StorageStatus, StorageError>>,
+    },
+    Shutdown,
+}
+
+pub struct Storage {
+    sender: SyncSender<Command>,
+    accepting: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Storage {
+    pub fn open_at(db_path: PathBuf) -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
+        let accepting = Arc::new(AtomicBool::new(true));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let done_worker = Arc::clone(&done);
+
+        let _ = thread::Builder::new()
+            .name("nexus-storage".into())
+            .spawn(move || {
+                worker_main(db_path, receiver);
+                let (lock, cvar) = &*done_worker;
+                if let Ok(mut finished) = lock.lock() {
+                    *finished = true;
+                    cvar.notify_all();
+                }
+            });
+
+        Self {
+            sender,
+            accepting,
+            done,
+        }
+    }
+
+    fn call<T>(
+        &self,
+        build: impl FnOnce(SyncSender<Result<T, StorageError>>) -> Command,
+    ) -> Result<T, StorageError> {
+        if !self.accepting.load(Ordering::Acquire) {
+            return Err(StorageError::Unavailable);
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        match self.sender.try_send(build(tx)) {
+            Ok(()) => rx.recv().map_err(|_| StorageError::Unavailable)?,
+            Err(TrySendError::Full(_)) => Err(StorageError::Busy),
+            Err(TrySendError::Disconnected(_)) => Err(StorageError::Unavailable),
+        }
+    }
+
+    pub fn status(&self) -> Result<StorageStatus, StorageError> {
+        self.call(Command::GetStatus)
+    }
+
+    pub fn get_preferences(&self) -> Result<PreferencesSnapshot, StorageError> {
+        self.call(Command::GetPreferences)
+    }
+
+    pub fn set_preference(
+        &self,
+        key: PreferenceKey,
+        value_json: String,
+    ) -> Result<PreferencesSnapshot, StorageError> {
+        self.call(|reply| Command::SetPreference {
+            key,
+            value_json,
+            reply,
+        })
+    }
+
+    pub fn list_audit(&self, limit: u32, offset: u32) -> Result<AuditPage, StorageError> {
+        self.call(|reply| Command::ListAudit {
+            limit,
+            offset,
+            reply,
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn append_audit(&self, event: AuditEventRecord) -> Result<(), StorageError> {
+        self.call(|reply| Command::AppendAudit { event, reply })
+    }
+
+    pub fn list_threads(&self, limit: u32, offset: u32) -> Result<ThreadPage, StorageError> {
+        self.call(|reply| Command::ListThreads {
+            limit,
+            offset,
+            reply,
+        })
+    }
+
+    pub fn read_thread(&self, id: String) -> Result<ThreadDetail, StorageError> {
+        self.call(|reply| Command::ReadThread { id, reply })
+    }
+
+    pub fn delete_thread(&self, id: String) -> Result<bool, StorageError> {
+        self.call(|reply| Command::DeleteThread { id, reply })
+    }
+
+    pub fn create_backup(&self) -> Result<BackupSummary, StorageError> {
+        self.call(Command::CreateBackup)
+    }
+
+    pub fn restore_backup(&self, name: String) -> Result<StorageStatus, StorageError> {
+        self.call(|reply| Command::RestoreBackup { name, reply })
+    }
+
+    pub fn shutdown(&self) -> Result<(), StorageError> {
+        self.accepting.store(false, Ordering::Release);
+        let _ = self.sender.send(Command::Shutdown);
+        let (lock, cvar) = &*self.done;
+        let Ok(guard) = lock.lock() else {
+            return Err(StorageError::ShutdownIncomplete);
+        };
+        let (guard, timeout) = cvar
+            .wait_timeout_while(guard, SHUTDOWN_DEADLINE, |finished| !*finished)
+            .map_err(|_| StorageError::ShutdownIncomplete)?;
+        if *guard && !timeout.timed_out() {
+            Ok(())
+        } else {
+            Err(StorageError::ShutdownIncomplete)
+        }
+    }
+}
+
+fn utc_now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    // Reuse Unix-seconds UTC formatter pattern.
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+struct DbState {
+    conn: Option<Connection>,
+    status: StorageStatus,
+}
+
+fn open_connection(db_path: &Path) -> DbState {
+    if let Some(parent) = db_path.parent() {
+        if let Err(err) = fs::create_dir_all(parent) {
+            let health = if err.kind() == std::io::ErrorKind::PermissionDenied {
+                StorageHealth::PermissionDenied
+            } else {
+                StorageHealth::Degraded
+            };
+            return DbState {
+                conn: None,
+                status: StorageStatus {
+                    health,
+                    schema_version: 0,
+                    detail: Some("Could not prepare local storage directory.".into()),
+                },
+            };
+        }
+    }
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut conn = match Connection::open_with_flags(db_path, flags) {
+        Ok(c) => c,
+        Err(err) => {
+            let mapped = map_sqlite_error(&err);
+            let health = match mapped {
+                StorageError::Locked => StorageHealth::Locked,
+                StorageError::Corrupted => StorageHealth::Corrupted,
+                StorageError::PermissionDenied => StorageHealth::PermissionDenied,
+                _ => StorageHealth::Degraded,
+            };
+            return DbState {
+                conn: None,
+                status: StorageStatus {
+                    health,
+                    schema_version: 0,
+                    detail: Some("Could not open local database.".into()),
+                },
+            };
+        }
+    };
+
+    if let Err(err) = (|| -> Result<u32, StorageError> {
+        conn.busy_timeout(Duration::from_millis(3000))
+            .map_err(|e| map_sqlite_error(&e))?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|e| map_sqlite_error(&e))?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|e| map_sqlite_error(&e))?;
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(|e| map_sqlite_error(&e))?;
+        check_integrity(&conn)?;
+        let version = apply_migrations(&mut conn)?;
+        let _ = recover_interrupted_messages(&conn)?;
+        Ok(version)
+    })() {
+        let (health, detail) = match err {
+            StorageError::UnsupportedSchema => (
+                StorageHealth::UnsupportedSchema,
+                "Database schema is newer than this NEXUS version.",
+            ),
+            StorageError::Corrupted => (
+                StorageHealth::Corrupted,
+                "Database integrity check failed. Original file was preserved.",
+            ),
+            StorageError::Locked => (
+                StorageHealth::Locked,
+                "Database is locked by another process.",
+            ),
+            StorageError::PermissionDenied => (
+                StorageHealth::PermissionDenied,
+                "Permission denied accessing the local database.",
+            ),
+            _ => (
+                StorageHealth::Degraded,
+                "Local database could not be initialized.",
+            ),
+        };
+        return DbState {
+            conn: None,
+            status: StorageStatus {
+                health,
+                schema_version: 0,
+                detail: Some(detail.into()),
+            },
+        };
+    }
+
+    DbState {
+        conn: Some(conn),
+        status: StorageStatus {
+            health: StorageHealth::Healthy,
+            schema_version: CURRENT_SCHEMA_VERSION,
+            detail: None,
+        },
+    }
+}
+
+fn require_conn(state: &mut DbState) -> Result<&mut Connection, StorageError> {
+    match (&mut state.conn, state.status.health) {
+        (Some(conn), StorageHealth::Healthy) => Ok(conn),
+        (_, StorageHealth::UnsupportedSchema) => Err(StorageError::UnsupportedSchema),
+        (_, StorageHealth::Corrupted) => Err(StorageError::Corrupted),
+        (_, StorageHealth::Locked) => Err(StorageError::Locked),
+        (_, StorageHealth::PermissionDenied) => Err(StorageError::PermissionDenied),
+        _ => Err(StorageError::Degraded),
+    }
+}
+
+fn validated_backup_dir(db_path: &Path) -> Result<PathBuf, StorageError> {
+    let parent = db_path.parent().ok_or(StorageError::BackupFailed)?;
+    let dir = parent.join("backups");
+    fs::create_dir_all(&dir).map_err(|_| StorageError::BackupFailed)?;
+    Ok(dir)
+}
+
+fn validate_backup_name(name: &str) -> Result<(), StorageError> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || name.contains("..")
+    {
+        return Err(StorageError::InvalidInput);
+    }
+    Ok(())
+}
+
+fn perform_backup(conn: &Connection, db_path: &Path) -> Result<BackupSummary, StorageError> {
+    let dir = validated_backup_dir(db_path)?;
+    let now = utc_now();
+    let stamp = now.replace(':', "-");
+    let name = format!("nexus-backup-{stamp}.db");
+    let target = dir.join(&name);
+    let mut dst = Connection::open(&target).map_err(|_| StorageError::BackupFailed)?;
+    let backup = Backup::new(conn, &mut dst).map_err(|_| StorageError::BackupFailed)?;
+    backup
+        .run_to_completion(100, Duration::from_millis(5), None)
+        .map_err(|_| StorageError::BackupFailed)?;
+    Ok(BackupSummary {
+        name,
+        created_at_utc: now,
+        schema_version: CURRENT_SCHEMA_VERSION,
+    })
+}
+
+fn perform_restore(
+    state: &mut DbState,
+    db_path: &Path,
+    name: &str,
+) -> Result<StorageStatus, StorageError> {
+    validate_backup_name(name)?;
+    let dir = validated_backup_dir(db_path)?;
+    let backup_path = dir.join(name);
+    if !backup_path.is_file() {
+        return Err(StorageError::NotFound);
+    }
+
+    // Validate backup integrity and schema before touching the active database.
+    {
+        let probe = Connection::open_with_flags(
+            &backup_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| StorageError::RestoreFailed)?;
+        check_integrity(&probe).map_err(|_| StorageError::Corrupted)?;
+        let ver: u32 = probe
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .map_err(|_| StorageError::RestoreFailed)?;
+        if ver == 0 || ver > CURRENT_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchema);
+        }
+    }
+
+    // Quiesce active connection and checkpoint WAL before replacing files.
+    if let Some(conn) = state.conn.take() {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        drop(conn);
+    }
+
+    // Preserve a recovery copy of the original database if present.
+    if db_path.exists() {
+        let recovery_copy = db_path.with_extension("db.pre-restore.bak");
+        fs::copy(db_path, &recovery_copy).map_err(|_| StorageError::RestoreFailed)?;
+    }
+
+    for ext in ["db-wal", "db-shm"] {
+        let side = db_path.with_extension(ext);
+        if side.exists() {
+            let _ = fs::remove_file(side);
+        }
+    }
+
+    fs::copy(&backup_path, db_path).map_err(|_| StorageError::RestoreFailed)?;
+    *state = open_connection(db_path);
+    Ok(state.status.clone())
+}
+
+fn worker_main(db_path: PathBuf, receiver: mpsc::Receiver<Command>) {
+    let mut state = open_connection(&db_path);
+
+    while let Ok(cmd) = receiver.recv() {
+        match cmd {
+            Command::GetStatus(reply) => {
+                let _ = reply.send(Ok(state.status.clone()));
+            }
+            Command::GetPreferences(reply) => {
+                let res =
+                    require_conn(&mut state).and_then(|conn| repositories::get_preferences(conn));
+                let _ = reply.send(res);
+            }
+            Command::SetPreference {
+                key,
+                value_json,
+                reply,
+            } => {
+                let res = require_conn(&mut state).and_then(|conn| {
+                    repositories::set_preference(conn, key, &value_json, &utc_now())
+                });
+                let _ = reply.send(res);
+            }
+            Command::ListAudit {
+                limit,
+                offset,
+                reply,
+            } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::list_audit_events(conn, limit, offset));
+                let _ = reply.send(res);
+            }
+            Command::AppendAudit { event, reply } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::append_audit_event(conn, &event));
+                let _ = reply.send(res);
+            }
+            Command::ListThreads {
+                limit,
+                offset,
+                reply,
+            } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::list_threads(conn, limit, offset));
+                let _ = reply.send(res);
+            }
+            Command::ReadThread { id, reply } => {
+                let res =
+                    require_conn(&mut state).and_then(|conn| repositories::read_thread(conn, &id));
+                let _ = reply.send(res);
+            }
+            Command::DeleteThread { id, reply } => {
+                let res = require_conn(&mut state)
+                    .and_then(|conn| repositories::delete_thread(conn, &id));
+                let _ = reply.send(res);
+            }
+            Command::CreateBackup(reply) => {
+                let res = require_conn(&mut state).and_then(|conn| perform_backup(conn, &db_path));
+                let _ = reply.send(res);
+            }
+            Command::RestoreBackup { name, reply } => {
+                let res = perform_restore(&mut state, &db_path, &name);
+                let _ = reply.send(res);
+            }
+            Command::Shutdown => break,
+        }
+    }
+
+    if let Some(conn) = state.conn.take() {
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        drop(conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_db(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nexus-m4-{name}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("nexus.db")
+    }
+
+    #[test]
+    fn concurrent_requests_backup_restore_and_clean_shutdown() {
+        let db = temp_db("concurrent");
+        let storage = Arc::new(Storage::open_at(db.clone()));
+        assert_eq!(storage.status().unwrap().health, StorageHealth::Healthy);
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let s = Arc::clone(&storage);
+            handles.push(thread::spawn(move || {
+                s.append_audit(AuditEventRecord {
+                    id: format!("ev-{i}"),
+                    request_id: format!("req-{i}"),
+                    created_at_utc: "2026-12-23T09:00:00Z".into(),
+                    source: "test".into(),
+                    action: "check".into(),
+                    catalog_id: None,
+                    stage: "done".into(),
+                    result_code: "ok".into(),
+                })
+                .unwrap();
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let backup = storage.create_backup().unwrap();
+        storage
+            .set_preference(PreferenceKey::ReducedMotion, "true".into())
+            .unwrap();
+        let restored = storage.restore_backup(backup.name).unwrap();
+        assert_eq!(restored.health, StorageHealth::Healthy);
+        // Preference written after backup was rolled back by restore, and pre-restore copy exists.
+        assert!(!storage.get_preferences().unwrap().reduced_motion);
+        assert!(db.with_extension("db.pre-restore.bak").exists());
+
+        storage.shutdown().unwrap();
+        assert_eq!(storage.status(), Err(StorageError::Unavailable));
+    }
+
+    #[test]
+    fn preserves_corrupted_database_file_without_overwriting() {
+        let db = temp_db("corrupt");
+        let bogus = b"not a valid sqlite database file at all";
+        fs::write(&db, bogus).unwrap();
+
+        let storage = Storage::open_at(db.clone());
+        let status = storage.status().unwrap();
+        assert_eq!(status.health, StorageHealth::Corrupted);
+        assert_eq!(
+            storage.set_preference(PreferenceKey::ReducedMotion, "true".into()),
+            Err(StorageError::Corrupted)
+        );
+        // Original corrupted file is preserved intact.
+        assert_eq!(fs::read(&db).unwrap(), bogus);
+        storage.shutdown().unwrap();
+    }
+
+    #[test]
+    fn bounded_queue_saturation_and_pending_write_drain_on_shutdown() {
+        let (sender, _rx) = mpsc::sync_channel::<Command>(2);
+        let saturated = Storage {
+            sender,
+            accepting: Arc::new(AtomicBool::new(true)),
+            done: Arc::new((Mutex::new(false), Condvar::new())),
+        };
+        let (r1, _rx1) = mpsc::sync_channel(1);
+        let (r2, _rx2) = mpsc::sync_channel(1);
+        saturated.sender.try_send(Command::GetStatus(r1)).unwrap();
+        saturated.sender.try_send(Command::GetStatus(r2)).unwrap();
+        assert_eq!(saturated.status(), Err(StorageError::Busy));
+
+        // Real worker drains accepted writes on shutdown.
+        let db = temp_db("drain");
+        let storage = Storage::open_at(db.clone());
+        storage
+            .set_preference(PreferenceKey::ReducedMotion, "true".into())
+            .unwrap();
+        storage.shutdown().unwrap();
+
+        let reopened = Storage::open_at(db);
+        assert!(reopened.get_preferences().unwrap().reduced_motion);
+        reopened.shutdown().unwrap();
+    }
+
+    #[test]
+    fn restore_rejects_corrupted_and_incompatible_backups_while_preserving_db() {
+        let db = temp_db("restore_reject");
+        let storage = Storage::open_at(db.clone());
+        storage
+            .set_preference(PreferenceKey::ReducedMotion, "true".into())
+            .unwrap();
+
+        let backup_dir = validated_backup_dir(&db).unwrap();
+        fs::write(backup_dir.join("corrupt.db"), b"not sqlite").unwrap();
+
+        let incompatible_path = backup_dir.join("future.db");
+        {
+            let future_conn = Connection::open(&incompatible_path).unwrap();
+            future_conn.pragma_update(None, "user_version", 99).unwrap();
+        }
+
+        assert_eq!(
+            storage.restore_backup("corrupt.db".into()),
+            Err(StorageError::Corrupted)
+        );
+        assert_eq!(
+            storage.restore_backup("future.db".into()),
+            Err(StorageError::UnsupportedSchema)
+        );
+        // Active database remains healthy and retains prior state.
+        assert_eq!(storage.status().unwrap().health, StorageHealth::Healthy);
+        assert!(storage.get_preferences().unwrap().reduced_motion);
+        storage.shutdown().unwrap();
+    }
+}
