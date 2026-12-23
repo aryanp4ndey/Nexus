@@ -19,9 +19,7 @@ These instructions apply to the whole repository. Start with [progress](PROGRESS
 
 ## Verification
 
-Until the first scaffold exists, check Markdown links, tracking rules and Git whitespace. Never imply application tests ran in this phase.
-
-Once manifests exist, define and document these gates with the scaffold. Run from the repository root unless stated otherwise.
+Check Markdown links, tracking rules and Git whitespace. Use `pnpm install --frozen-lockfile` and `pnpm format:check`. Run the following gates from the repository root unless stated otherwise.
 
 - UI changes require `pnpm lint`, `pnpm typecheck`, `pnpm test` in non-watch mode and `pnpm build`.
 - Native changes require `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` from `src-tauri/`.

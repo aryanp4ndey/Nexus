@@ -1,6 +1,16 @@
 # NEXUS architecture
 
-**Proposed for v0.1 · Windows 11 x64 · 2026-12-23**
+**Approved MVP design · Windows 11 x64 · 2026-12-23**
+
+## Desktop foundation in v0.1.0
+
+The M1 preview implements the expanded shell only. Local React state owns the draft, two panel modes, motion preference and up to 50 session events. Copy is an explicit clipboard write through the webview. There is no database, model transport, background monitor or action broker yet.
+
+The sole custom command is `get_status({ request: { protocol: 1 } })`. Rust denies unknown request fields and unsupported protocol versions. The response includes build version, mode, OS, architecture, available parallelism and process ID. Available parallelism is an OS scheduling hint, independent of live load. The Rust suite compares generated ts-rs declarations with the checked-in TypeScript contract.
+
+The Windows capability grants this command and five window operations to the local main window. Settings deliberately requests an unlisted, read-only title operation to verify denial. Activity is an in-memory diagnostic view. It provides no durable audit guarantees.
+
+The native navigation handler permits the root document and index.html at the exact development or release origin for the current build. Production uses `https://tauri.localhost` with packaged assets and a CSP limited to local resources and IPC. Development also allows Vite's local hot reload. Subsequent sections describe the target architecture.
 
 One standard-user Tauri 2 desktop application owns the interface and native functions. A separately managed Ollama service supplies inference. A single Rust crate keeps critical decisions close together and allows testing the core without a running window. Everything here is design intent until verified in [progress](PROGRESS.md).
 

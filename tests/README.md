@@ -1,6 +1,13 @@
 # Acceptance cases
 
-These are planned checks. No application suite exists yet. Keep Rust unit tests near the logic, Rust integration tests in `src-tauri/tests/`, and UI tests beside their features. Reserve this directory for cross-boundary fixtures, smoke procedures and future desktop automation.
+M1 includes Rust unit tests near the logic and UI tests in [App.test.tsx](../src/app/App.test.tsx). Run the [verification commands](../README.md) before the native smoke check. T2 onward remains planned.
+
+## T1 desktop smoke check
+
+1. Start `pnpm desktop`. Confirm the inspector shows Debug, then compare the process ID to `Get-Process nexus` in a normal PowerShell session.
+2. Collapse each panel, select Settings, run the window access check and confirm the denial appears in Activity. Verify minimize, maximize, restore and close.
+3. Build with `pnpm installer`. With Vite stopped, launch `src-tauri/target/release/nexus.exe`. Verify Release, compare the process ID again and repeat the denial test. Check bundled assets without external connectivity. Document how networking was restricted.
+4. Record the setup file's SHA-256 and signing status. Defer installation and removal to a disposable profile in T9.
 
 Run automated tests with synthetic inputs, temporary databases, a fake clock and controlled transports. Never depend on personal chat history or a production model in CI. Use a disposable profile for destructive or installer tests. Record build ID, OS, test mode, steps, actual result and limitations in [progress](../PROGRESS.md). A skipped test stays open.
 

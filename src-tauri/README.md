@@ -1,6 +1,15 @@
 # Native host
 
-Planned Tauri application root. Start with one Rust crate. Keep domain decisions testable without a WebView2 runtime.
+One Rust crate. `src/lib.rs` creates the window and enforces navigation policy, `src/ipc/mod.rs` validates the protocol, and `src/runtime.rs` reads the host. `build.rs` declares app commands for permission generation. Review changes to `capabilities/desktop.json` explicitly.
+
+After an intentional Rust contract change, regenerate TypeScript in PowerShell from this directory. Review the generated diff and run both test suites.
+
+```powershell
+$env:NEXUS_WRITE_BINDINGS = '1'
+try { cargo test --locked bindings_match } finally { $env:NEXUS_WRITE_BINDINGS = $null }
+```
+
+The normal test runs in comparison mode. Future modules should remain testable without WebView2.
 
 | Future path | Owner |
 | --- | --- |

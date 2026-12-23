@@ -1,6 +1,6 @@
 # Desktop interface
 
-Planned Vite source root. Keep one React tree with compact and expanded layouts. Use a single typed IPC entry point.
+Vite starts in `main.tsx`. The responsive shell, title bar and session state live under `app/`. The draft and original SVG filament artwork live under `features/assistant/`. The inspector is in `features/system/`, while Settings and Activity share `features/session/`. Use `shared/ipc/` for native calls. Run `pnpm test` for the shell tests. The table describes how the frontend will grow.
 
 | Future path | Owner |
 | --- | --- |

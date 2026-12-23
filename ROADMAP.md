@@ -2,6 +2,8 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
+M1 has passed local T1 verification on the development PC. The [evidence ledger](PROGRESS.md) distinguishes the installer build from future installation testing. M2 remains unstarted.
+
 ## Release promise
 
 Summon NEXUS, inspect live load, ask a local model about an explicitly attached snapshot, stop or revisit the answer, then approve or decline a known application launch and review its audit trail. Repeat the non-AI paths with Ollama unavailable. Install on a clean Windows 11 x64 profile.
