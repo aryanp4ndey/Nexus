@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod integration;
 pub mod ollama;
 pub mod prompt;
 pub mod stream;
@@ -16,7 +18,7 @@ use prompt::{
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -49,6 +51,7 @@ struct ActiveGeneration {
 pub struct ChatEngine {
     client: Arc<OllamaClient>,
     active: Arc<Mutex<Option<ActiveGeneration>>>,
+    idle_cvar: Arc<Condvar>,
     approved_snapshot: Mutex<Option<ApprovedSnapshot>>,
     next_id: AtomicU64,
     shutting_down: AtomicBool,
@@ -63,10 +66,16 @@ impl ChatEngine {
         Ok(Self {
             client: Arc::new(client),
             active: Arc::new(Mutex::new(None)),
+            idle_cvar: Arc::new(Condvar::new()),
             approved_snapshot: Mutex::new(None),
             next_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
         })
+    }
+
+    #[cfg(test)]
+    pub fn is_active(&self) -> bool {
+        self.active.lock().ok().is_some_and(|g| g.is_some())
     }
 
     pub fn is_thread_active(&self, thread_id: &str) -> bool {
@@ -116,6 +125,11 @@ impl ChatEngine {
             return Err(ChatError::InvalidInput);
         }
 
+        let workflow = storage
+            .as_ref()
+            .map(|s| s.workflow())
+            .transpose()
+            .map_err(|_| ChatError::Busy)?;
         // Revalidate model against installed local completion models.
         let status = self.client.discover_models().await;
         if !status.available {
@@ -127,6 +141,14 @@ impl ChatEngine {
             .find(|m| m.name == model)
             .ok_or(ChatError::ModelNotFound)?;
 
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let mut guard = self.active.lock().map_err(|_| ChatError::Busy)?;
+        if guard.is_some() {
+            return Err(ChatError::Busy);
+        }
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ChatError::Cancelled);
+        }
         let snapshot_text = if let Some(expected_id) = snapshot_id {
             let mut guard = self.approved_snapshot.lock().map_err(|_| ChatError::Busy)?;
             match guard.take() {
@@ -183,18 +205,12 @@ impl ChatEngine {
                 .map_err(|_| ChatError::StorageFailed)?;
         }
 
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        {
-            let mut guard = self.active.lock().map_err(|_| ChatError::Busy)?;
-            if guard.is_some() {
-                return Err(ChatError::Busy);
-            }
-            *guard = Some(ActiveGeneration {
-                request_id: req_id.clone(),
-                thread_id: tid.clone(),
-                cancel: cancel_tx,
-            });
-        }
+        *guard = Some(ActiveGeneration {
+            request_id: req_id.clone(),
+            thread_id: tid.clone(),
+            cancel: cancel_tx,
+        });
+        drop(guard);
 
         let body = ChatRequestBody {
             model: model_info.name,
@@ -225,12 +241,15 @@ impl ChatEngine {
 
         let client = Arc::clone(&self.client);
         let active = Arc::clone(&self.active);
+        let idle_cvar = Arc::clone(&self.idle_cvar);
         let req_clone = req_id.clone();
 
         tauri::async_runtime::spawn(async move {
+            let _workflow = workflow;
             run_generation(
                 client,
                 active,
+                idle_cvar,
                 storage,
                 broker,
                 tid,
@@ -257,7 +276,7 @@ impl ChatEngine {
         Err(ChatError::InvalidInput)
     }
 
-    pub fn shutdown(&self) {
+    pub fn begin_shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
         if let Ok(guard) = self.active.lock() {
             if let Some(active) = &*guard {
@@ -265,12 +284,30 @@ impl ChatEngine {
             }
         }
     }
+
+    pub fn shutdown_and_wait(&self, deadline: Duration) -> bool {
+        self.begin_shutdown();
+        let Ok(guard) = self.active.lock() else {
+            return false;
+        };
+        let (guard, timeout) = self
+            .idle_cvar
+            .wait_timeout_while(guard, deadline, |g| g.is_some())
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_none() && !timeout.timed_out()
+    }
+
+    #[cfg(test)]
+    pub fn shutdown(&self) {
+        self.begin_shutdown();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_generation(
     client: Arc<OllamaClient>,
     active: Arc<Mutex<Option<ActiveGeneration>>>,
+    idle_cvar: Arc<Condvar>,
     storage: Option<Arc<Storage>>,
     broker: Option<Arc<ActionBroker>>,
     thread_id: String,
@@ -293,15 +330,15 @@ async fn run_generation(
     )
     .await;
 
-    // Release active slot only if it still belongs to this request_id.
+    // Emit terminal event after DB finalization inside stream_loop, then release active slot.
+    let _ = channel.send(outcome);
+
     if let Ok(mut guard) = active.lock() {
         if guard.as_ref().is_some_and(|a| a.request_id == request_id) {
             *guard = None;
+            idle_cvar.notify_all();
         }
     }
-
-    // Emit exactly one terminal event.
-    let _ = channel.send(outcome);
 }
 
 enum StreamStop {
@@ -364,6 +401,8 @@ async fn stream_loop(
     let mut last_persisted_len: usize = 0;
     let mut last_persisted_at = Instant::now();
     let mut got_first_chunk = false;
+    // A second batch invalidates the entire proposal, even across network chunks.
+    let mut candidate = None;
 
     let stop = loop {
         if *cancel_rx.borrow() {
@@ -424,28 +463,11 @@ async fn stream_loop(
                     }
                 }
                 ParsedFrame::ToolCalls(calls) => {
-                    if let (Some(store), Some(act)) = (storage, broker) {
-                        if let Some(cid) = validate_single_proposal(&calls) {
-                            if let Ok(proposal) = act.register_proposal(
-                                store,
-                                cid,
-                                thread_id,
-                                request_id,
-                                "assistant",
-                            ) {
-                                if accumulated.is_empty() {
-                                    accumulated = format!(
-                                        "Proposed launching {} (awaiting your explicit authorization).",
-                                        cid.display_name()
-                                    );
-                                }
-                                let _ = channel.send(ChatEvent::ActionProposal {
-                                    request_id: request_id.to_owned(),
-                                    proposal,
-                                });
-                            }
-                        }
-                    }
+                    candidate = Some(if candidate.is_none() && body.tools.is_some() {
+                        validate_single_proposal(&calls)
+                    } else {
+                        None
+                    });
                 }
                 ParsedFrame::Done {
                     prompt_tokens,
@@ -461,6 +483,9 @@ async fn stream_loop(
             }
         }
 
+        if *cancel_rx.borrow() {
+            break StreamStop::Cancelled;
+        }
         if let Some(done) = terminal {
             break done;
         }
@@ -486,6 +511,24 @@ async fn stream_loop(
             eval_tokens,
             total_duration_ms,
         } => {
+            if let (Some(store), Some(act)) = (storage, broker) {
+                if let Some(Some(cid)) = candidate {
+                    if let Ok(proposal) =
+                        act.register_proposal(store, cid, thread_id, request_id, "assistant")
+                    {
+                        if accumulated.is_empty() {
+                            accumulated = format!(
+                                "Proposed launching {} (awaiting your explicit authorization).",
+                                cid.display_name()
+                            );
+                        }
+                        let _ = channel.send(ChatEvent::ActionProposal {
+                            request_id: request_id.to_owned(),
+                            proposal,
+                        });
+                    }
+                }
+            }
             let persisted = finalize_db(
                 storage,
                 assistant_message_id,
@@ -567,7 +610,7 @@ mod tests {
         net::TcpListener,
     };
 
-    async fn spawn_mock_ollama<F, Fut>(handler: F) -> String
+    pub(super) async fn spawn_mock_ollama<F, Fut>(handler: F) -> String
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = String> + Send + 'static,
@@ -594,7 +637,7 @@ mod tests {
         format!("http://127.0.0.1:{}", addr.port())
     }
 
-    fn http_json(body: &str) -> String {
+    pub(super) fn http_json(body: &str) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -859,5 +902,31 @@ mod tests {
             }),
         }];
         assert_eq!(validate_single_proposal(&extra_arg), None);
+    }
+
+    #[test]
+    fn shutdown_and_wait_drains_active_slot_and_times_out_when_stuck() {
+        let engine = ChatEngine::new().unwrap();
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        {
+            let mut guard = engine.active.lock().unwrap();
+            *guard = Some(ActiveGeneration {
+                request_id: "req-shutdown-1".into(),
+                thread_id: "t1".into(),
+                cancel: tx,
+            });
+        }
+        assert!(engine.is_active());
+
+        let active_clone = Arc::clone(&engine.active);
+        let cvar_clone = Arc::clone(&engine.idle_cvar);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            *active_clone.lock().unwrap() = None;
+            cvar_clone.notify_all();
+        });
+
+        assert!(engine.shutdown_and_wait(Duration::from_millis(500)));
+        assert!(!engine.is_active());
     }
 }

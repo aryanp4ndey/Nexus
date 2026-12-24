@@ -900,3 +900,18 @@ time {
   gap: 8px;
   margin-top: 10px;
 }
+@media (forced-colors: active) {
+  button:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .msg,
+  .action-card,
+  .composer,
+  .snapshot-preview {
+    border-color: CanvasText;
+  }
+}

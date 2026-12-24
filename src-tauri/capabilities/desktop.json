@@ -20,7 +20,6 @@
     "allow-delete-thread",
     "allow-rename-thread",
     "allow-create-backup",
-    "allow-restore-backup",
     "allow-list-models",
     "allow-preview-snapshot",
     "allow-start-chat",

@@ -8,13 +8,15 @@ use crate::storage::{
     Storage,
 };
 use catalog::{TargetResolver, WindowsSystemResolver};
-use confirm::{ConfirmAdapter, ConfirmOutcome, ConfirmPrompt, NativeConfirmDialog};
+use confirm::{
+    close_active_dialog, ConfirmAdapter, ConfirmOutcome, ConfirmPrompt, NativeConfirmDialog,
+};
 use launcher::{LaunchAdapter, WindowsLauncher};
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicIsize, Ordering},
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -97,7 +99,22 @@ pub struct ActionBroker {
     launcher: Arc<dyn LaunchAdapter>,
     confirmer: Arc<dyn ConfirmAdapter>,
     state: Mutex<BrokerState>,
+    idle_cvar: Condvar,
+    active_dialog: Arc<AtomicIsize>,
     audit_blocked: AtomicBool,
+    shutting_down: Arc<AtomicBool>,
+}
+
+// Keep the slot until the last audit write returns, including early error paths.
+struct PromptLease<'a>(&'a ActionBroker);
+
+impl Drop for PromptLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.state.lock() {
+            state.pending_prompt = None;
+            self.0.idle_cvar.notify_all();
+        }
+    }
 }
 
 impl ActionBroker {
@@ -123,8 +140,54 @@ impl ActionBroker {
                 pending_prompt: None,
                 last_prompt_at: None,
             }),
+            idle_cvar: Condvar::new(),
+            active_dialog: Arc::new(AtomicIsize::new(0)),
             audit_blocked: AtomicBool::new(false),
+            shutting_down: Arc::default(),
         }
+    }
+
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.state.lock().ok().is_some_and(|g| {
+            g.pending_prompt.is_some()
+                || g.proposals
+                    .values()
+                    .any(|p| p.record.status == ProposalStatus::Executing)
+        })
+    }
+
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        close_active_dialog(&self.active_dialog);
+        if let Ok(mut guard) = self.state.lock() {
+            let pending = guard.pending_prompt.clone();
+            for (id, entry) in &mut guard.proposals {
+                if Some(id) == pending.as_ref() {
+                    continue;
+                }
+                if entry.record.status == ProposalStatus::Pending {
+                    entry.record.status = ProposalStatus::Expired;
+                }
+            }
+        }
+    }
+
+    pub fn wait_in_flight(&self, deadline: Duration) -> bool {
+        self.begin_shutdown();
+        let Ok(guard) = self.state.lock() else {
+            return false;
+        };
+        let (guard, timeout) = self
+            .idle_cvar
+            .wait_timeout_while(guard, deadline, |g| {
+                g.pending_prompt.is_some()
+                    || g.proposals
+                        .values()
+                        .any(|p| p.record.status == ProposalStatus::Executing)
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        guard.pending_prompt.is_none() && !timeout.timed_out()
     }
 
     pub fn list_apps(&self, storage: &Storage) -> Result<Vec<AppEntry>, ActionError> {
@@ -150,23 +213,68 @@ impl ActionBroker {
         storage: &Storage,
         id: CatalogId,
         policy: AppPolicyValue,
+        owner_hwnd: isize,
     ) -> Result<Vec<AppEntry>, ActionError> {
-        let _guard = self.state.lock().map_err(|_| ActionError::Busy)?;
+        let _workflow = storage.workflow().map_err(|_| ActionError::Busy)?;
+        let lease;
+        let mut guard = self.state.lock().map_err(|_| ActionError::Busy)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ActionError::Busy);
+        }
         let req_id = opaque_id("pol");
+        if policy == AppPolicyValue::Ask {
+            if guard.pending_prompt.is_some() {
+                return Err(ActionError::Busy);
+            }
+            if guard
+                .last_prompt_at
+                .is_some_and(|t| t.elapsed() < PROMPT_RATE_LIMIT)
+            {
+                return Err(ActionError::RateLimited);
+            }
+            let started = Instant::now();
+            guard.pending_prompt = Some(req_id.clone());
+            guard.last_prompt_at = Some(started);
+            lease = Some(PromptLease(self));
+            drop(guard);
+            let result = self.confirmer.confirm(ConfirmPrompt {
+                catalog_id: id,
+                app_name: id.display_name().into(),
+                resolved_path: String::new(),
+                reenable: true,
+                owner_hwnd,
+                timeout_ms: 30_000,
+                active_dialog: self.active_dialog.clone(),
+                shutting_down: self.shutting_down.clone(),
+            });
+            guard = self.state.lock().map_err(|_| ActionError::Busy)?;
+            if result != ConfirmOutcome::Approved
+                || started.elapsed() >= APPROVAL_TTL
+                || self.shutting_down.load(Ordering::Acquire)
+            {
+                return Err(ActionError::Denied);
+            }
+        } else {
+            lease = None;
+        }
         storage
-            .set_app_policy(id.as_str(), policy)
+            .set_app_policy(
+                id.as_str(),
+                policy,
+                AuditEventRecord {
+                    id: opaque_id("aud"),
+                    request_id: req_id,
+                    created_at_utc: utc_string(0),
+                    source: "settings".into(),
+                    action: "policy_update".into(),
+                    catalog_id: Some(id.as_str().into()),
+                    stage: "committed".into(),
+                    result_code: policy.as_str().into(),
+                },
+            )
             .map_err(|_| ActionError::StorageFailed)?;
-        let _ = storage.append_audit(AuditEventRecord {
-            id: opaque_id("aud"),
-            request_id: req_id,
-            created_at_utc: utc_string(0),
-            source: "settings".into(),
-            action: "policy_update".into(),
-            catalog_id: Some(id.as_str().into()),
-            stage: "committed".into(),
-            result_code: policy.as_str().into(),
-        });
-        drop(_guard);
+        drop(guard);
+        drop(lease);
         self.list_apps(storage)
     }
 
@@ -178,6 +286,10 @@ impl ActionBroker {
         request_id: &str,
         source: &str,
     ) -> Result<ActionProposal, ActionError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ActionError::Busy);
+        }
+        let created_at = Instant::now();
         let proposal_id = opaque_id("prop");
         let record = ActionProposal {
             proposal_id: proposal_id.clone(),
@@ -205,10 +317,15 @@ impl ActionBroker {
             .map_err(|_| ActionError::StorageFailed)?;
 
         let mut guard = self.state.lock().map_err(|_| ActionError::Busy)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ActionError::Busy);
+        }
         if guard.proposals.len() >= MAX_STORED_PROPOSALS {
+            let pending = guard.pending_prompt.clone();
             let expired_keys: Vec<String> = guard
                 .proposals
                 .iter()
+                .filter(|(key, _)| Some(*key) != pending.as_ref())
                 .filter(|(_, p)| {
                     p.record.status != ProposalStatus::Pending
                         || p.created_at.elapsed() > APPROVAL_TTL
@@ -219,7 +336,12 @@ impl ActionBroker {
                 guard.proposals.remove(&k);
             }
             if guard.proposals.len() >= MAX_STORED_PROPOSALS {
-                if let Some(oldest) = guard.proposals.keys().next().cloned() {
+                if let Some(oldest) = guard
+                    .proposals
+                    .keys()
+                    .find(|key| Some(*key) != pending.as_ref())
+                    .cloned()
+                {
                     guard.proposals.remove(&oldest);
                 }
             }
@@ -228,7 +350,7 @@ impl ActionBroker {
             proposal_id,
             StoredProposal {
                 record: record.clone(),
-                created_at: Instant::now(),
+                created_at,
             },
         );
         Ok(record)
@@ -239,6 +361,7 @@ impl ActionBroker {
         storage: &Storage,
         proposal_id: &str,
     ) -> Result<ActionExecutionResult, ActionError> {
+        let _workflow = storage.workflow().map_err(|_| ActionError::Busy)?;
         let mut guard = self.state.lock().map_err(|_| ActionError::Busy)?;
         let entry = guard
             .proposals
@@ -251,16 +374,18 @@ impl ActionBroker {
         let catalog_id = entry.record.catalog_id;
         drop(guard);
 
-        let _ = storage.append_audit(AuditEventRecord {
-            id: opaque_id("aud"),
-            request_id: proposal_id.to_owned(),
-            created_at_utc: utc_string(0),
-            source: "workspace".into(),
-            action: "launch_app".into(),
-            catalog_id: Some(catalog_id.as_str().into()),
-            stage: "denied".into(),
-            result_code: "user_denied".into(),
-        });
+        storage
+            .append_audit(AuditEventRecord {
+                id: opaque_id("aud"),
+                request_id: proposal_id.to_owned(),
+                created_at_utc: utc_string(0),
+                source: "workspace".into(),
+                action: "launch_app".into(),
+                catalog_id: Some(catalog_id.as_str().into()),
+                stage: "denied".into(),
+                result_code: "user_denied".into(),
+            })
+            .map_err(|_| ActionError::StorageFailed)?;
 
         Ok(ActionExecutionResult {
             proposal_id: proposal_id.to_owned(),
@@ -275,16 +400,26 @@ impl ActionBroker {
         proposal_id: &str,
         owner_hwnd: isize,
     ) -> Result<ActionExecutionResult, ActionError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(ActionError::Busy);
+        }
+        let _workflow = storage.workflow().map_err(|_| ActionError::Busy)?;
         if self.audit_blocked.load(Ordering::Acquire) {
             return Err(ActionError::AuditUncertain);
         }
 
+        let _lease;
         let (catalog_id, resolved_initial, timeout_ms) = {
             let mut guard = self.state.lock().map_err(|_| ActionError::Busy)?;
-            if guard.pending_prompt.is_some() {
+            if guard.pending_prompt.is_some() || self.shutting_down.load(Ordering::Acquire) {
                 return Err(ActionError::Busy);
             }
 
+            if self.audit_blocked.load(Ordering::Acquire) {
+                return Err(ActionError::AuditUncertain);
+            }
+            guard.pending_prompt = Some(proposal_id.to_owned());
+            _lease = PromptLease(self);
             let rate_limited = guard
                 .last_prompt_at
                 .is_some_and(|t| t.elapsed() < PROMPT_RATE_LIMIT);
@@ -300,16 +435,18 @@ impl ActionBroker {
                 entry.record.status = ProposalStatus::Expired;
                 let cid = entry.record.catalog_id;
                 drop(guard);
-                let _ = storage.append_audit(AuditEventRecord {
-                    id: opaque_id("aud"),
-                    request_id: proposal_id.to_owned(),
-                    created_at_utc: utc_string(0),
-                    source: "workspace".into(),
-                    action: "launch_app".into(),
-                    catalog_id: Some(cid.as_str().into()),
-                    stage: "expired".into(),
-                    result_code: "ttl_elapsed".into(),
-                });
+                storage
+                    .append_audit(AuditEventRecord {
+                        id: opaque_id("aud"),
+                        request_id: proposal_id.to_owned(),
+                        created_at_utc: utc_string(0),
+                        source: "workspace".into(),
+                        action: "launch_app".into(),
+                        catalog_id: Some(cid.as_str().into()),
+                        stage: "expired".into(),
+                        result_code: "ttl_elapsed".into(),
+                    })
+                    .map_err(|_| ActionError::StorageFailed)?;
                 return Err(ActionError::ProposalExpired);
             }
 
@@ -320,16 +457,18 @@ impl ActionBroker {
             if policy == AppPolicyValue::Disabled {
                 entry.record.status = ProposalStatus::Denied;
                 drop(guard);
-                let _ = storage.append_audit(AuditEventRecord {
-                    id: opaque_id("aud"),
-                    request_id: proposal_id.to_owned(),
-                    created_at_utc: utc_string(0),
-                    source: "workspace".into(),
-                    action: "launch_app".into(),
-                    catalog_id: Some(cid.as_str().into()),
-                    stage: "denied".into(),
-                    result_code: "policy_disabled".into(),
-                });
+                storage
+                    .append_audit(AuditEventRecord {
+                        id: opaque_id("aud"),
+                        request_id: proposal_id.to_owned(),
+                        created_at_utc: utc_string(0),
+                        source: "workspace".into(),
+                        action: "launch_app".into(),
+                        catalog_id: Some(cid.as_str().into()),
+                        stage: "denied".into(),
+                        result_code: "policy_disabled".into(),
+                    })
+                    .map_err(|_| ActionError::StorageFailed)?;
                 return Err(ActionError::Disabled);
             }
 
@@ -337,31 +476,34 @@ impl ActionBroker {
                 return Err(ActionError::RateLimited);
             }
 
+            let created_at = entry.created_at;
             let resolved = match self.resolver.resolve(cid) {
                 Ok(r) => r,
                 Err(e) => {
                     entry.record.status = ProposalStatus::Failed;
                     drop(guard);
-                    let _ = storage.append_audit(AuditEventRecord {
-                        id: opaque_id("aud"),
-                        request_id: proposal_id.to_owned(),
-                        created_at_utc: utc_string(0),
-                        source: "workspace".into(),
-                        action: "launch_app".into(),
-                        catalog_id: Some(cid.as_str().into()),
-                        stage: "failed".into(),
-                        result_code: "target_unavailable".into(),
-                    });
+                    storage
+                        .append_audit(AuditEventRecord {
+                            id: opaque_id("aud"),
+                            request_id: proposal_id.to_owned(),
+                            created_at_utc: utc_string(0),
+                            source: "workspace".into(),
+                            action: "launch_app".into(),
+                            catalog_id: Some(cid.as_str().into()),
+                            stage: "failed".into(),
+                            result_code: "target_unavailable".into(),
+                        })
+                        .map_err(|_| ActionError::StorageFailed)?;
                     return Err(e);
                 }
             };
 
-            guard.pending_prompt = Some(proposal_id.to_owned());
             guard.last_prompt_at = Some(Instant::now());
+            let entry_elapsed = created_at.elapsed();
             let rem_ms = APPROVAL_TTL
-                .saturating_sub(elapsed)
+                .saturating_sub(entry_elapsed)
                 .as_millis()
-                .clamp(1_000, 30_000) as u32;
+                .clamp(1, 30_000) as u32;
             (cid, resolved, rem_ms)
         };
 
@@ -369,14 +511,21 @@ impl ActionBroker {
         let outcome = self.confirmer.confirm(ConfirmPrompt {
             catalog_id,
             app_name: catalog_id.display_name().into(),
+            reenable: false,
             resolved_path: resolved_initial.path.display().to_string(),
             owner_hwnd,
             timeout_ms,
+            shutting_down: self.shutting_down.clone(),
+            active_dialog: Arc::clone(&self.active_dialog),
         });
 
         // Reacquire lock to revalidate expiry, policy, and target atomically before dispatch.
         let mut guard = self.state.lock().map_err(|_| ActionError::Busy)?;
-        guard.pending_prompt = None;
+        let outcome = if self.shutting_down.load(Ordering::Acquire) {
+            ConfirmOutcome::OwnerUnavailable
+        } else {
+            outcome
+        };
 
         let entry = guard
             .proposals
@@ -409,32 +558,36 @@ impl ActionBroker {
             };
             entry.record.status = status;
             drop(guard);
-            let _ = storage.append_audit(AuditEventRecord {
-                id: opaque_id("aud"),
-                request_id: proposal_id.to_owned(),
-                created_at_utc: utc_string(0),
-                source: "native_dialog".into(),
-                action: "launch_app".into(),
-                catalog_id: Some(catalog_id.as_str().into()),
-                stage: stage.into(),
-                result_code: code.into(),
-            });
+            storage
+                .append_audit(AuditEventRecord {
+                    id: opaque_id("aud"),
+                    request_id: proposal_id.to_owned(),
+                    created_at_utc: utc_string(0),
+                    source: "native_dialog".into(),
+                    action: "launch_app".into(),
+                    catalog_id: Some(catalog_id.as_str().into()),
+                    stage: stage.into(),
+                    result_code: code.into(),
+                })
+                .map_err(|_| ActionError::StorageFailed)?;
             return Err(err);
         }
 
         if entry.created_at.elapsed() >= APPROVAL_TTL {
             entry.record.status = ProposalStatus::Expired;
             drop(guard);
-            let _ = storage.append_audit(AuditEventRecord {
-                id: opaque_id("aud"),
-                request_id: proposal_id.to_owned(),
-                created_at_utc: utc_string(0),
-                source: "native_dialog".into(),
-                action: "launch_app".into(),
-                catalog_id: Some(catalog_id.as_str().into()),
-                stage: "expired".into(),
-                result_code: "late_approval_rejected".into(),
-            });
+            storage
+                .append_audit(AuditEventRecord {
+                    id: opaque_id("aud"),
+                    request_id: proposal_id.to_owned(),
+                    created_at_utc: utc_string(0),
+                    source: "native_dialog".into(),
+                    action: "launch_app".into(),
+                    catalog_id: Some(catalog_id.as_str().into()),
+                    stage: "expired".into(),
+                    result_code: "late_approval_rejected".into(),
+                })
+                .map_err(|_| ActionError::StorageFailed)?;
             return Err(ActionError::ProposalExpired);
         }
 
@@ -444,16 +597,18 @@ impl ActionBroker {
         if policy_now == AppPolicyValue::Disabled {
             entry.record.status = ProposalStatus::Denied;
             drop(guard);
-            let _ = storage.append_audit(AuditEventRecord {
-                id: opaque_id("aud"),
-                request_id: proposal_id.to_owned(),
-                created_at_utc: utc_string(0),
-                source: "broker".into(),
-                action: "launch_app".into(),
-                catalog_id: Some(catalog_id.as_str().into()),
-                stage: "denied".into(),
-                result_code: "policy_changed_while_prompt_open".into(),
-            });
+            storage
+                .append_audit(AuditEventRecord {
+                    id: opaque_id("aud"),
+                    request_id: proposal_id.to_owned(),
+                    created_at_utc: utc_string(0),
+                    source: "broker".into(),
+                    action: "launch_app".into(),
+                    catalog_id: Some(catalog_id.as_str().into()),
+                    stage: "denied".into(),
+                    result_code: "policy_changed_while_prompt_open".into(),
+                })
+                .map_err(|_| ActionError::StorageFailed)?;
             return Err(ActionError::Disabled);
         }
 
@@ -462,7 +617,26 @@ impl ActionBroker {
             Err(e) => {
                 entry.record.status = ProposalStatus::Failed;
                 drop(guard);
-                let _ = storage.append_audit(AuditEventRecord {
+                storage
+                    .append_audit(AuditEventRecord {
+                        id: opaque_id("aud"),
+                        request_id: proposal_id.to_owned(),
+                        created_at_utc: utc_string(0),
+                        source: "broker".into(),
+                        action: "launch_app".into(),
+                        catalog_id: Some(catalog_id.as_str().into()),
+                        stage: "failed".into(),
+                        result_code: "target_revalidation_failed".into(),
+                    })
+                    .map_err(|_| ActionError::StorageFailed)?;
+                return Err(e);
+            }
+        };
+
+        if resolved_now.path != resolved_initial.path {
+            entry.record.status = ProposalStatus::Failed;
+            storage
+                .append_audit(AuditEventRecord {
                     id: opaque_id("aud"),
                     request_id: proposal_id.to_owned(),
                     created_at_utc: utc_string(0),
@@ -470,12 +644,11 @@ impl ActionBroker {
                     action: "launch_app".into(),
                     catalog_id: Some(catalog_id.as_str().into()),
                     stage: "failed".into(),
-                    result_code: "target_revalidation_failed".into(),
-                });
-                return Err(e);
-            }
-        };
-
+                    result_code: "target_changed".into(),
+                })
+                .map_err(|_| ActionError::StorageFailed)?;
+            return Err(ActionError::ConfirmationUnavailable);
+        }
         // Fail closed: commit pre-dispatch audit intent BEFORE spawning the Windows process.
         if storage
             .append_audit(AuditEventRecord {
@@ -496,9 +669,14 @@ impl ActionBroker {
 
         // Consume single-use approval before dispatch.
         entry.record.status = ProposalStatus::Executing;
+        let launch_res = if self.shutting_down.load(Ordering::Acquire)
+            || entry.created_at.elapsed() >= APPROVAL_TTL
+        {
+            Err(ActionError::ProposalExpired)
+        } else {
+            self.launcher.launch(&resolved_now)
+        };
         drop(guard);
-
-        let launch_res = self.launcher.launch(&resolved_now);
 
         let (final_status, stage, result_code, msg) = match &launch_res {
             Ok(()) => (
@@ -506,6 +684,12 @@ impl ActionBroker {
                 "dispatched",
                 "spawn_accepted",
                 format!("Launch dispatched for {}.", catalog_id.display_name()),
+            ),
+            Err(ActionError::ProposalExpired) => (
+                ProposalStatus::Expired,
+                "expired",
+                "approval_invalidated",
+                String::new(),
             ),
             Err(_) => (
                 ProposalStatus::Failed,
@@ -538,9 +722,7 @@ impl ActionBroker {
             return Err(ActionError::AuditUncertain);
         }
 
-        if launch_res.is_err() {
-            return Err(ActionError::DispatchFailed);
-        }
+        launch_res?;
 
         Ok(ActionExecutionResult {
             proposal_id: proposal_id.to_owned(),
@@ -613,14 +795,18 @@ mod tests {
         }
     }
 
-    fn temp_storage(tag: &str) -> Arc<Storage> {
+    fn temp_path(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("nexus-m7-{tag}-{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
-        Arc::new(Storage::open_at(dir.join("nexus.db")))
+        dir.join("nexus.db")
+    }
+
+    fn temp_storage(tag: &str) -> Arc<Storage> {
+        Arc::new(Storage::open_at(temp_path(tag)))
     }
 
     #[test]
@@ -650,7 +836,7 @@ mod tests {
 
         // 3. Disabled target -> 0 launches without prompting.
         broker
-            .set_policy(&storage, CatalogId::Notepad, AppPolicyValue::Disabled)
+            .set_policy(&storage, CatalogId::Notepad, AppPolicyValue::Disabled, 1)
             .unwrap();
         let p2 = broker
             .register_proposal(&storage, CatalogId::Notepad, "t1", "r2", "assistant")
@@ -692,7 +878,20 @@ mod tests {
         impl ConfirmAdapter for RaceConfirm {
             fn confirm(&self, _prompt: ConfirmPrompt) -> ConfirmOutcome {
                 self.storage
-                    .set_app_policy("calculator", AppPolicyValue::Disabled)
+                    .set_app_policy(
+                        "calculator",
+                        AppPolicyValue::Disabled,
+                        AuditEventRecord {
+                            id: "test-policy".into(),
+                            request_id: "policy".into(),
+                            created_at_utc: utc_string(0),
+                            source: "settings".into(),
+                            action: "policy_update".into(),
+                            catalog_id: Some("calculator".into()),
+                            stage: "committed".into(),
+                            result_code: "disabled".into(),
+                        },
+                    )
                     .unwrap();
                 ConfirmOutcome::Approved
             }
@@ -737,7 +936,8 @@ mod tests {
 
     #[test]
     fn idempotent_crash_reconciliation_marks_unknown_outcome_once() {
-        let storage = temp_storage("crash");
+        let path = temp_path("crash");
+        let storage = Storage::open_at(path.clone());
         storage
             .append_audit(AuditEventRecord {
                 id: "aud-exec-1".into(),
@@ -752,14 +952,59 @@ mod tests {
             .unwrap();
         storage.shutdown().unwrap();
 
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let _ = nanos;
-        // Reopening runs reconcile_incomplete_executions idempotently.
-        let events = storage.list_audit(10, 0);
-        assert!(events.is_err()); // already shut down
+        for _ in 0..2 {
+            let reopened = Storage::open_at(path.clone());
+            let events = reopened.list_audit(10, 0).unwrap().events;
+            assert_eq!(events.len(), 2);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| e.stage == "unknown_outcome" && e.request_id == "prop-crash-1")
+                    .count(),
+                1
+            );
+            reopened.shutdown().unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_audit_writes_block_dispatch_or_latch_uncertain_outcome() {
+        for (stage, expected, count) in [
+            ("executing", ActionError::StorageFailed, 0),
+            ("dispatched", ActionError::AuditUncertain, 1),
+        ] {
+            let path = temp_path(stage);
+            let storage = Storage::open_at(path.clone());
+            storage.status().unwrap();
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(&format!("CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events WHEN NEW.stage='{stage}' BEGIN SELECT RAISE(ABORT,'test'); END;")).unwrap();
+            let launcher = Arc::new(RecordingLauncher::new(false));
+            let broker = ActionBroker::with_adapters(
+                Arc::new(FakeResolver { fail: false }),
+                launcher.clone(),
+                Arc::new(ScriptedConfirm {
+                    outcome: ConfirmOutcome::Approved,
+                }),
+            );
+            let p = broker
+                .register_proposal(&storage, CatalogId::Calculator, "t", "r", "assistant")
+                .unwrap();
+            assert_eq!(
+                broker.request_launch(&storage, &p.proposal_id, 1),
+                Err(expected)
+            );
+            if count == 1 {
+                let another = broker
+                    .register_proposal(&storage, CatalogId::Notepad, "t", "r2", "assistant")
+                    .unwrap();
+                assert_eq!(
+                    broker.request_launch(&storage, &another.proposal_id, 1),
+                    Err(ActionError::AuditUncertain)
+                );
+            }
+            assert_eq!(launcher.count(), count);
+            storage.shutdown().unwrap();
+        }
     }
 
     #[test]
@@ -808,6 +1053,110 @@ mod tests {
         assert_eq!(
             broker2.request_launch(&storage, &p3.proposal_id, 1),
             Err(ActionError::StorageFailed)
+        );
+        assert_eq!(launcher.count(), 0);
+    }
+
+    #[test]
+    fn reenable_requires_native_approval_and_never_launches() {
+        let storage = temp_storage("policy");
+        let launcher = Arc::new(RecordingLauncher::new(false));
+        let create = |outcome| {
+            ActionBroker::with_adapters(
+                Arc::new(FakeResolver { fail: false }),
+                launcher.clone(),
+                Arc::new(ScriptedConfirm { outcome }),
+            )
+        };
+        let denied = create(ConfirmOutcome::Denied);
+        denied
+            .set_policy(&storage, CatalogId::Calculator, AppPolicyValue::Disabled, 1)
+            .unwrap();
+        assert_eq!(
+            denied.set_policy(&storage, CatalogId::Calculator, AppPolicyValue::Ask, 1),
+            Err(ActionError::Denied)
+        );
+        assert_eq!(
+            storage.get_app_policy("calculator").unwrap(),
+            AppPolicyValue::Disabled
+        );
+        create(ConfirmOutcome::Approved)
+            .set_policy(&storage, CatalogId::Calculator, AppPolicyValue::Ask, 1)
+            .unwrap();
+        assert_eq!(
+            storage.get_app_policy("calculator").unwrap(),
+            AppPolicyValue::Ask
+        );
+        assert_eq!(launcher.count(), 0);
+        storage.shutdown().unwrap();
+    }
+
+    #[test]
+    fn shutdown_drains_pending_denial_before_close_and_blocks_restore() {
+        struct Pause(Arc<std::sync::Barrier>);
+        impl ConfirmAdapter for Pause {
+            fn confirm(&self, _: ConfirmPrompt) -> ConfirmOutcome {
+                self.0.wait();
+                self.0.wait();
+                ConfirmOutcome::Approved
+            }
+        }
+        let storage = temp_storage("pending");
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let launcher = Arc::new(RecordingLauncher::new(false));
+        let broker = ActionBroker::with_adapters(
+            Arc::new(FakeResolver { fail: false }),
+            launcher.clone(),
+            Arc::new(Pause(barrier.clone())),
+        );
+        let p = broker
+            .register_proposal(&storage, CatalogId::Calculator, "t", "r", "assistant")
+            .unwrap();
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| broker.request_launch(&storage, &p.proposal_id, 1));
+            barrier.wait();
+            let restore = storage.restore_backup("unused.db".into());
+            let premature = broker.wait_in_flight(Duration::from_millis(10));
+            barrier.wait();
+            assert_eq!(restore, Err(crate::storage::types::StorageError::Busy));
+            assert!(!premature);
+            assert!(broker.wait_in_flight(Duration::from_secs(2)));
+            let events = storage.list_audit(2, 0).unwrap().events;
+            assert_eq!(events[0].stage, "denied");
+            assert_eq!(events[1].stage, "proposed");
+            assert_eq!(
+                pending.join().unwrap(),
+                Err(ActionError::ConfirmationUnavailable)
+            );
+        });
+        assert_eq!(launcher.count(), 0);
+        storage.shutdown().unwrap();
+    }
+
+    #[test]
+    fn begin_shutdown_rejects_new_proposals_and_waits_for_idle() {
+        let storage = temp_storage("shutdown");
+        let launcher = Arc::new(RecordingLauncher::new(false));
+        let broker = ActionBroker::with_adapters(
+            Arc::new(FakeResolver { fail: false }),
+            Arc::clone(&launcher) as Arc<dyn LaunchAdapter>,
+            Arc::new(ScriptedConfirm {
+                outcome: ConfirmOutcome::Approved,
+            }),
+        );
+        let prop = broker
+            .register_proposal(&storage, CatalogId::Calculator, "t1", "r1", "assistant")
+            .unwrap();
+
+        assert!(!broker.is_busy());
+        assert!(broker.wait_in_flight(Duration::from_millis(50)));
+        assert_eq!(
+            broker.register_proposal(&storage, CatalogId::Notepad, "t1", "r2", "assistant"),
+            Err(ActionError::Busy)
+        );
+        assert_eq!(
+            broker.request_launch(&storage, &prop.proposal_id, 1),
+            Err(ActionError::Busy)
         );
         assert_eq!(launcher.count(), 0);
     }

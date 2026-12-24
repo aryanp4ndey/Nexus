@@ -11,7 +11,6 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
         mpsc::{self, SyncSender, TrySendError},
         Arc, Condvar, Mutex,
     },
@@ -89,21 +88,21 @@ enum Command {
     SetAppPolicy {
         catalog_id: String,
         policy: AppPolicyValue,
+        audit: AuditEventRecord,
         reply: SyncSender<Result<(), StorageError>>,
     },
-    Shutdown,
 }
 
 pub struct Storage {
-    sender: SyncSender<Command>,
-    accepting: Arc<AtomicBool>,
+    // Held across multi-command workflows, including their terminal writes.
+    workflows: Arc<tokio::sync::RwLock<()>>,
+    sender: Mutex<Option<SyncSender<Command>>>,
     done: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl Storage {
     pub fn open_at(db_path: PathBuf) -> Self {
         let (sender, receiver) = mpsc::sync_channel::<Command>(QUEUE_CAPACITY);
-        let accepting = Arc::new(AtomicBool::new(true));
         let done = Arc::new((Mutex::new(false), Condvar::new()));
         let done_worker = Arc::clone(&done);
 
@@ -119,8 +118,8 @@ impl Storage {
             });
 
         Self {
-            sender,
-            accepting,
+            workflows: Arc::default(),
+            sender: Mutex::new(Some(sender)),
             done,
         }
     }
@@ -129,11 +128,14 @@ impl Storage {
         &self,
         build: impl FnOnce(SyncSender<Result<T, StorageError>>) -> Command,
     ) -> Result<T, StorageError> {
-        if !self.accepting.load(Ordering::Acquire) {
-            return Err(StorageError::Unavailable);
-        }
         let (tx, rx) = mpsc::sync_channel(1);
-        match self.sender.try_send(build(tx)) {
+        let sent = {
+            let slot = self.sender.lock().map_err(|_| StorageError::Unavailable)?;
+            slot.as_ref()
+                .ok_or(StorageError::Unavailable)?
+                .try_send(build(tx))
+        };
+        match sent {
             Ok(()) => rx.recv().map_err(|_| StorageError::Unavailable)?,
             Err(TrySendError::Full(_)) => Err(StorageError::Busy),
             Err(TrySendError::Disconnected(_)) => Err(StorageError::Unavailable),
@@ -197,7 +199,15 @@ impl Storage {
         self.call(Command::CreateBackup)
     }
 
+    pub fn workflow(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, StorageError> {
+        self.workflows
+            .clone()
+            .try_read_owned()
+            .map_err(|_| StorageError::Busy)
+    }
+
     pub fn restore_backup(&self, name: String) -> Result<StorageStatus, StorageError> {
+        let _exclusive = self.workflows.try_write().map_err(|_| StorageError::Busy)?;
         self.call(|reply| Command::RestoreBackup { name, reply })
     }
 
@@ -248,18 +258,24 @@ impl Storage {
         &self,
         catalog_id: &str,
         policy: AppPolicyValue,
+        audit: AuditEventRecord,
     ) -> Result<(), StorageError> {
         let id = catalog_id.to_owned();
         self.call(|reply| Command::SetAppPolicy {
             catalog_id: id,
             policy,
+            audit,
             reply,
         })
     }
 
     pub fn shutdown(&self) -> Result<(), StorageError> {
-        self.accepting.store(false, Ordering::Release);
-        let _ = self.sender.send(Command::Shutdown);
+        // Disconnect the sole sender. The receiver drains queued work before
+        // returning EOF, even when there was no room for a shutdown message.
+        self.sender
+            .lock()
+            .map_err(|_| StorageError::ShutdownIncomplete)?
+            .take();
         let (lock, cvar) = &*self.done;
         let Ok(guard) = lock.lock() else {
             return Err(StorageError::ShutdownIncomplete);
@@ -439,8 +455,13 @@ fn perform_backup(conn: &Connection, db_path: &Path) -> Result<BackupSummary, St
     let dir = validated_backup_dir(db_path)?;
     let now = utc_now();
     let stamp = now.replace(':', "-");
-    let name = format!("nexus-backup-{stamp}.db");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    let name = format!("nexus-backup-{stamp}-{nanos:09}.db");
     let target = dir.join(&name);
+    fs::File::create_new(&target).map_err(|_| StorageError::BackupFailed)?;
     let mut dst = Connection::open(&target).map_err(|_| StorageError::BackupFailed)?;
     let backup = Backup::new(conn, &mut dst).map_err(|_| StorageError::BackupFailed)?;
     backup
@@ -465,43 +486,49 @@ fn perform_restore(
         return Err(StorageError::NotFound);
     }
 
-    // Validate backup integrity and schema before touching the active database.
-    {
-        let probe = Connection::open_with_flags(
-            &backup_path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
+    // Keep one read transaction from validation to the last backup page. Reject
+    // unrelated SQLite files even when they claim our user_version.
+    let probe = Connection::open_with_flags(
+        &backup_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| StorageError::RestoreFailed)?;
+    probe
+        .execute_batch("BEGIN")
         .map_err(|_| StorageError::RestoreFailed)?;
-        check_integrity(&probe).map_err(|_| StorageError::Corrupted)?;
-        let ver: u32 = probe
-            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+    check_integrity(&probe).map_err(|_| StorageError::Corrupted)?;
+    let ver: u32 = probe
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .map_err(|_| StorageError::RestoreFailed)?;
+    if ver != CURRENT_SCHEMA_VERSION {
+        return Err(StorageError::UnsupportedSchema);
+    }
+    let conn = require_conn(state)?;
+    fn schema(db: &Connection) -> Result<Vec<String>, StorageError> {
+        let mut stmt=db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type,name").map_err(|_|StorageError::RestoreFailed)?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))
             .map_err(|_| StorageError::RestoreFailed)?;
-        if ver == 0 || ver > CURRENT_SCHEMA_VERSION {
-            return Err(StorageError::UnsupportedSchema);
+        rows.collect::<Result<_, _>>()
+            .map_err(|_| StorageError::RestoreFailed)
+    }
+    if schema(&probe)? != schema(conn)? {
+        return Err(StorageError::UnsupportedSchema);
+    }
+    // SQLite backs up committed WAL pages and rolls back an incomplete destination.
+    fn copy(source: &Connection, dest: &mut Connection) -> Result<(), StorageError> {
+        let backup = Backup::new(source, dest).map_err(|_| StorageError::RestoreFailed)?;
+        match backup.step(-1).map_err(|_| StorageError::RestoreFailed)? {
+            rusqlite::backup::StepResult::Done => Ok(()),
+            _ => Err(StorageError::RestoreFailed),
         }
     }
-
-    // Quiesce active connection and checkpoint WAL before replacing files.
-    if let Some(conn) = state.conn.take() {
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-        drop(conn);
-    }
-
-    // Preserve a recovery copy of the original database if present.
-    if db_path.exists() {
-        let recovery_copy = db_path.with_extension("db.pre-restore.bak");
-        fs::copy(db_path, &recovery_copy).map_err(|_| StorageError::RestoreFailed)?;
-    }
-
-    for ext in ["db-wal", "db-shm"] {
-        let side = db_path.with_extension(ext);
-        if side.exists() {
-            let _ = fs::remove_file(side);
-        }
-    }
-
-    fs::copy(&backup_path, db_path).map_err(|_| StorageError::RestoreFailed)?;
+    let mut recovery = Connection::open(db_path.with_extension("db.pre-restore.bak"))
+        .map_err(|_| StorageError::RestoreFailed)?;
+    copy(conn, &mut recovery)?;
+    copy(&probe, conn)?;
     *state = open_connection(db_path);
+    require_conn(state)?;
     Ok(state.status.clone())
 }
 
@@ -616,14 +643,17 @@ fn worker_main(db_path: PathBuf, receiver: mpsc::Receiver<Command>) {
             Command::SetAppPolicy {
                 catalog_id,
                 policy,
+                audit,
                 reply,
             } => {
                 let res = require_conn(&mut state).and_then(|conn| {
-                    repositories::set_app_policy(conn, &catalog_id, policy, &utc_now())
+                    let tx = conn.transaction().map_err(|e| map_sqlite_error(&e))?;
+                    repositories::set_app_policy(&tx, &catalog_id, policy, &utc_now())?;
+                    repositories::append_audit_event(&tx, &audit)?;
+                    tx.commit().map_err(|e| map_sqlite_error(&e))
                 });
                 let _ = reply.send(res);
             }
-            Command::Shutdown => break,
         }
     }
 
@@ -679,6 +709,7 @@ mod tests {
         storage
             .set_preference(PreferenceKey::ReducedMotion, "true".into())
             .unwrap();
+        assert_ne!(storage.create_backup().unwrap().name, backup.name);
         let restored = storage.restore_backup(backup.name).unwrap();
         assert_eq!(restored.health, StorageHealth::Healthy);
         // Preference written after backup was rolled back by restore, and pre-restore copy exists.
@@ -711,14 +742,21 @@ mod tests {
     fn bounded_queue_saturation_and_pending_write_drain_on_shutdown() {
         let (sender, _rx) = mpsc::sync_channel::<Command>(2);
         let saturated = Storage {
-            sender,
-            accepting: Arc::new(AtomicBool::new(true)),
+            workflows: Arc::default(),
+            sender: Mutex::new(Some(sender)),
             done: Arc::new((Mutex::new(false), Condvar::new())),
         };
-        let (r1, _rx1) = mpsc::sync_channel(1);
-        let (r2, _rx2) = mpsc::sync_channel(1);
-        saturated.sender.try_send(Command::GetStatus(r1)).unwrap();
-        saturated.sender.try_send(Command::GetStatus(r2)).unwrap();
+        for _ in 0..2 {
+            let (reply, _rx) = mpsc::sync_channel(1);
+            saturated
+                .sender
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .try_send(Command::GetStatus(reply))
+                .unwrap();
+        }
         assert_eq!(saturated.status(), Err(StorageError::Busy));
 
         // Real worker drains accepted writes on shutdown.
@@ -757,6 +795,13 @@ mod tests {
         );
         assert_eq!(
             storage.restore_backup("future.db".into()),
+            Err(StorageError::UnsupportedSchema)
+        );
+        let impostor = Connection::open(backup_dir.join("unrelated.db")).unwrap();
+        impostor.pragma_update(None, "user_version", 1).unwrap();
+        drop(impostor);
+        assert_eq!(
+            storage.restore_backup("unrelated.db".into()),
             Err(StorageError::UnsupportedSchema)
         );
         // Active database remains healthy and retains prior state.

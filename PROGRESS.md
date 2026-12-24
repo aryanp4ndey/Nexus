@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-23 · M7 controlled computer execution complete locally (v0.7.0)** — M2 startup collision retry and T8 benchmarks remain open. M8 has not started.
+**2026-12-24 · M8 integration and polish accepted (v0.8.0)**. [M8 evidence and manual acceptance](#m8-integration-and-polish). M9 awaits authorization.
 
 ## M0 · Planning and assessment
 
@@ -105,12 +105,59 @@ Implemented `src-tauri/src/actions/` (System32-validated `notepad`/`calculator` 
 | Packaging (`v0.7.0`) | `pnpm installer` built [NEXUS_0.7.0_x64-setup.exe](src-tauri/target/release/bundle/nsis/NEXUS_0.7.0_x64-setup.exe) (`3.40 MiB`). SHA-256: `7227DF11C713BDC31917F2BD438D54FF4CD7154FD4BA0C52BA797A4494342C05`. `Get-AuthenticodeSignature` returned `NotSigned` |
 | Interactive T7 Windows checks | Passed on `src-tauri/target/release/nexus.exe` (`v0.7.0`): `Nexus, Calculator kholo.` proposed `Launch Calculator` without launching; native **Deny** prevented launch; `Nexus, Notepad khol do.` + **Allow once** launched Notepad (`dispatched`); **Disabled** policy in Settings rejected `Open Notepad` without prompting; `What is Calculator used for?` produced text only; **Activity** displayed `proposed`, `denied`, `executing`, `dispatched`, and `policy_update` records; per-turn card scoping verified. **Unverified live UI cases** (covered by automated Rust tests and scheduled for M8 live verification): manual 30 s dialog expiry, live focus-loss cancellation, and approved Calculator dispatch |
 
-## Remaining work
+## M8 integration and polish
 
-- Windows GitHub Actions is configured. Hosted execution is unverified. No remote, publication, signing or installation was performed. Clean-profile installation, removal, full offline and DPI tests remain scheduled.
-- Drafts, preferences and diagnostic events are session-only. Copy writes to the Windows clipboard. No inference, live monitoring, durable storage or system actions are implemented.
-- Outstanding M2 check: startup shortcut collision banner and **Retry** recovery in Settings remain skipped/unverified.
-- Next proposed work is M8 integration, visual/keyboard refinement, DPI/reduced-motion/soak checks, and T8 performance benchmarking. Review the source license and signing strategy before distribution.
+**2026-12-23–24 · Local development PC · Accepted.** The M2 collision check closed on v0.8.0. A 25-second reservation produced the unavailable banner. Settings still opened, Retry restored registration after release, Ctrl+Alt+Space opened and dismissed the palette, and the zero-second probe succeeded after Quit.
+
+### Implementation and verification
+
+- Preserved the incoming shutdown, High Contrast and version changes. Fixed chat admission before persistence, held authorization through final audit, serialized restore with workflows, drained SQLite by disconnecting its sender and reported incomplete shutdown. Activity now orders equal timestamps by insertion. Policy writes and audit records commit together. Re-enabling Ask requires native approval. Added first-delta rendering and 32 ms batching with terminal cleanup. See [architecture](ARCHITECTURE.md).
+- Final gates passed on Dec 24. `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (27 tests in 8 files). From `src-tauri`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked` (44 passed, three opt-in library cases and one shortcut probe excluded). The opt-in timing, soak and shortcut runs are described separately. The older live stream probe was not rerun.
+- `pnpm installer` ran `pnpm build` and locked release packaging. Vite warned about a minified chunk over 500 kB. [Final x64 NSIS](src-tauri/target/release/bundle/nsis/NEXUS_0.8.0_x64-setup.exe) is 3,574,327 bytes, SHA-256 `D7C702ED8DC5155F6485AE907B4C7B2375D19C1BA01C140EEF855E613A45FB05`, Authenticode `NotSigned`. The incoming 3,564,200-byte installer independently matched its reported hash `B2DE27648B5DEC3F732E774EED1363EDB73F9D0C8B5DABA0C0ABB0C902CF69A2`. No installation or publication.
+- Desktop evidence came from isolated release profiles with passive timing instrumentation kept outside the installer. The live engine probe generated one Calculator proposal in each of English, Devanagari Hindi and Romanized Hinglish. No automated approval. Native dialog expiry recorded `dialog_expired` 30 seconds after proposal. A separate late review returned `ttl_elapsed`. The user observed Calculator launch on Dec 24. Disposable SQLite confirmed one `proposed → executing/approved_once → dispatched/spawn_accepted` sequence. The user also reported cancellation on focus loss. No new denial was independently correlated with that interaction. The earlier denial was recorded as `user_declined`. Close hid the test window, a second invocation restored the same PID, and the title-bar Quit path closed it.
+
+### Performance evidence
+
+| Probe | Observations | Interpretation |
+| --- | --- | --- |
+| Process creation to connected footer and composer plus two animation frames | Fresh profiles 1291, 1402, 1274 ms. Repeat 417, 655, 410, 668, 393 ms | All ≤2500 ms. Fresh app data, OS caches intact. Another instance owned the shortcut during startup probes |
+| Palette handler to first focused search frame signal | 9, 7, 11, 8, 9 ms from five user toggles | ≤150 ms for the measured path. Excludes OS input delivery. Count one focus signal per opening |
+| Direct Ollama Gemma 4 12B | Unloaded 4309, 4614, 4486 ms. Resident 67, 105, 101, 108, 103 ms | Loopback streaming HTTP only, model residency checked |
+| Release ChatEngine | Five warm first deltas 155, 178, 201, 185, 195 ms. Five cancel-to-terminal times 855, 615, 511, 944, 938 µs | Discovery, SQLite and Rust channel included. No browser or GPU-stop timing |
+| WebView2 warm actions | Send to visible response proxy 282, 234, 410, 410, 338 ms. Stop to idle proxy 11 ms on each of five runs | Both ≤500 ms. Two animation frames after DOM state change. No physical display latency guarantee |
+| Long plain-text streaming | 265 reported batch-to-DOM observations above 1000 characters, median 1.5 ms, p95 2.1 ms, max 4.3 ms | <50 ms excluding batching delay, compositor and final Markdown refresh. No claim for arbitrary code blocks |
+| Idle CPU, 28 logical processors | Visible 305.5 s, host 0.019% and WebView2 0.061%. Hidden 306.1 s, host 0.000% and WebView2 0.027% | Both combined means ≤1%. Sampled cumulative CPU every ~10 s |
+
+### Resource investigation
+
+- Visible mean working set in MiB was 71.86 host, 489.01 across seven WebView2 processes and 73.57 Ollama server. Hidden means were 72.29, 498.08 and 68.95. A separate active llama-server sample was 1653.5 MiB working set and 10226.4 MiB private. Shared pages can be counted more than once. Private bytes are committed memory, not VRAM.
+- The first desktop trace spans 3656.6 seconds with live interactions near the beginning and an extended idle tail. After the initial partial sample, seven WebView2 PIDs remained. First and last five-minute medians rose from 499.2 to 524.9 MiB working set and from 267.8 to 298.1 MiB private. Two child processes accounted for most of the private increase. Working set ten-minute medians after warm-up were 523.9, 522.4, 522.2, 522.4 and 524.6 MiB. Handles were 3927 then 3933. Retained memory warrants tracking, but this trace does not show continuous growth. No speculative tuning.
+- The initial worker attempt exposed the Activity ordering defect. After correction the opt-in `mixed_worker_soak` ran 4201 s with 835 cycles and 420 samples, using mock inference, live counters, subscribe/unsubscribe, cancellation, denial, backup and SQLite. The first 10 minutes completed 120 cycles. Over the next hour median handles stayed at 243, threads at 35. Ten-minute private medians over the whole run rose from 25.47 to 28.24 MiB, peak 29.02 MiB. This earlier M8 worker build drained normally. Its results are separate from release desktop evidence.
+- Dec 24 release desktop workload passed. A test-only in-process fixture in an isolated copy used the production React chat hook, IPC, SQLite, monitoring and local Gemma. Every 45 seconds it opened a new thread, alternated multilingual short answers and Stop after first text, then read back history. Across 3600 seconds 80 cycles completed, with 40 completed and 40 interrupted assistant rows, SQLite quick_check OK and no Calculator actions. The host exited with code 0. The sampler found none of its tracked children still running after exit. The separate timing app showed the dispatched Calculator card and was closed via Quit. No test host remained.
+- 357 process samples over the hour. First to last ten-minute median private MiB rose from 31.61 to 33.46 for the host and 261.41 to 276.76 across seven WebView2 processes. The last three WebView2 medians were 276.70, 279.25 and 276.76, peak 329.29. Median handles moved from 555 to 557 for the host and 3872 to 3881 for the browser group. No sustained handle or private-memory growth was apparent after warm-up. Peak working sets in MiB were 68.21 for the host, 482.86 for WebView2, 66.96 for Ollama and 1509.05 for llama-server. The runner peaked at 10074.11 MiB private. This bounded trace cannot rule out slow leaks or prove the absence of duplicate subscriptions.
+- Evidence remains local under ignored `test-results/`. See `mixed.log`, `mixed.csv`, `desktop.csv`, `visible.csv`, `hidden.csv`, `direct.csv`, `live.log`, `metrics/` and `m8-hour/`. Workload and instrumentation code is excluded from the installer. Local Markdown targets, ignored evidence and database patterns, and Git whitespace were checked.
+
+### Security and recovery review
+
+- M1–M3. Checked local navigation and CSP, command manifest and window-specific permissions. The palette has only its action command. No broad shell, SQL, filesystem or network grant. Monitoring fallback and sleep-gap counter resets are covered by synthetic tests.
+- M4. Disposable SQLite roundtrip and corruption, wrong schema and future version rejection passed. No personal database was restored. Restore is denied to both webviews pending explicit native authorization and rollback safeguards. SQLite, recovery copies and backups remain unencrypted. Audit data is local and can be altered by a user with file access.
+- M5–M6. Fixed loopback, proxies off, redirects disabled, remote model filtering, bounded bodies and inert Markdown links/images reviewed. Snapshot ID use, replay and expiry, unavailable service, missing model, cancellation and restart recovery have automated coverage. The local Ollama daemon is trusted. Network isolation of the daemon was not independently verified.
+- M7. Reviewed fixed catalog resolution, single-use authorization, target and policy revalidation, audit and no replay. SQLite failure injection confirmed zero launches without a committed intent, a launch block after failed result persistence and one unknown outcome across two reopens. Audit samples contained structured stages and result codes. Test timing logs contain measurements only.
+
+### Windows manual acceptance
+
+The user personally completed all six physical Windows checks and approved M8 on 2026-12-24. These results are user-verified manual observations. The automated results and instrumented measurements above are recorded separately.
+
+| Physical Windows check | User-verified result |
+| --- | --- |
+| Focus-loss cancellation | Passed |
+| Shutdown during authorization | Passed |
+| Background generation | Passed |
+| Shutdown during generation | Passed |
+| Sleep and resume | Passed |
+| Accessibility and display scaling | Passed |
+
+M8 is closed. The installer checksum matched the recorded SHA-256 at closeout. Clean-profile installation, upgrade and uninstall validation belong to M9. No M9 implementation has started.
 
 ## Tracking rule
 

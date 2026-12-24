@@ -525,7 +525,7 @@ pub fn list_audit_events(
         .prepare(
             "SELECT id, request_id, created_at_utc, source, action, catalog_id, stage, result_code
              FROM audit_events
-             ORDER BY created_at_utc DESC, id DESC
+             ORDER BY created_at_utc DESC, rowid DESC
              LIMIT ?1 OFFSET ?2;",
         )
         .map_err(|e| map_sqlite_error(&e))?;
@@ -666,8 +666,12 @@ mod tests {
             },
         )
         .unwrap();
+        let mut second = list_audit_events(&conn, 10, 0).unwrap().events.remove(0);
+        second.id = "a0".into();
+        append_audit_event(&conn, &second).unwrap();
         let page = list_audit_events(&conn, 10, 0).unwrap();
-        assert_eq!(page.events.len(), 1);
+        assert_eq!(page.events.len(), 2);
+        assert_eq!(page.events[0].id, "a0");
         assert_eq!(page.events[0].result_code, "ok");
     }
 }

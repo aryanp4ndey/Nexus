@@ -36,11 +36,7 @@ pub fn run() {
         .manage(desktop::Desktop::default())
         .manage(monitor::Monitor::start())
         .setup(|app| {
-            let db_path = app
-                .path()
-                .app_local_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir())
-                .join("nexus.db");
+            let db_path = app.path().app_local_data_dir()?.join("nexus.db");
             app.manage(Arc::new(storage::Storage::open_at(db_path)));
             app.manage(Arc::new(actions::ActionBroker::new()));
             app.manage(
@@ -119,9 +115,24 @@ pub fn run() {
         .expect("NEXUS could not start the desktop runtime")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<chat::ChatEngine>().shutdown();
+                // 1-2: Reject new requests, invalidate pending proposals, and close any open dialog.
+                let chat = app.state::<chat::ChatEngine>();
+                let broker = app.state::<Arc<actions::ActionBroker>>();
+                chat.begin_shutdown();
+                broker.begin_shutdown();
+                // 3-4: Bounded wait for active chat finalization and in-flight action dispatch/audit.
+                if !chat.shutdown_and_wait(std::time::Duration::from_secs(3)) {
+                    eprintln!("Chat drain incomplete. Check interrupted turns on restart.");
+                }
+                if !broker.wait_in_flight(std::time::Duration::from_secs(2)) {
+                    eprintln!("Action drain incomplete. Check Activity on restart.");
+                }
+                // 5-6: Stop background monitoring, then drain and close SQLite.
                 app.state::<monitor::Monitor>().shutdown();
-                let _ = app.state::<Arc<storage::Storage>>().shutdown();
+                if app.state::<Arc<storage::Storage>>().shutdown().is_err() {
+                    eprintln!("Storage shutdown incomplete.");
+                }
+                // 7-8: Release global shortcuts and tray icon.
                 let _ = app.global_shortcut().unregister_all();
                 app.remove_tray_by_id("nexus");
             }

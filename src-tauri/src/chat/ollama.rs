@@ -125,10 +125,11 @@ impl OllamaClient {
             return Err(ChatError::OllamaUnavailable);
         }
         let mut resp = resp;
+        let expires = tokio::time::Instant::now() + CONTROL_TIMEOUT;
         let mut buf = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
+        while let Some(chunk) = tokio::time::timeout_at(expires, resp.chunk())
             .await
+            .map_err(|_| ChatError::Timeout)?
             .map_err(|_| ChatError::OllamaUnavailable)?
         {
             if buf.len().saturating_add(chunk.len()) > MAX_CONTROL_BODY_BYTES {

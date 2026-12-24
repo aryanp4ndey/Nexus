@@ -65,6 +65,15 @@ export function useChat({
   const lastSeqRef = useRef<number>(0)
   const pendingEventsRef = useRef<ChatEvent[]>([])
 
+  const batch = useRef('')
+  const timer = useRef<number | null>(null)
+  const discardBatch = useCallback(() => {
+    if (timer.current !== null) window.clearTimeout(timer.current)
+    timer.current = null
+    batch.current = ''
+  }, [])
+  useEffect(() => discardBatch, [discardBatch])
+
   const storageHealthy = storageHealth === 'healthy'
 
   const refreshModels = useCallback(async () => {
@@ -227,12 +236,20 @@ export function useChat({
         }
         case 'delta': {
           if (ev.seq <= lastSeqRef.current) return
+          const first = lastSeqRef.current === 0
           lastSeqRef.current = ev.seq
-          setActiveGen((prev) =>
-            prev && prev.requestId === ev.requestId
-              ? { ...prev, phase: 'streaming', text: prev.text + ev.text }
-              : prev,
-          )
+          batch.current += ev.text
+          const flush = () => {
+            const text = batch.current
+            discardBatch()
+            setActiveGen((prev) =>
+              prev && prev.requestId === ev.requestId
+                ? { ...prev, phase: 'streaming', text: prev.text + text }
+                : prev,
+            )
+          }
+          if (first) flush()
+          else if (timer.current === null) timer.current = window.setTimeout(flush, 32)
           break
         }
         case 'action_proposal': {
@@ -249,6 +266,8 @@ export function useChat({
         case 'completed':
         case 'cancelled':
         case 'failed': {
+          discardBatch()
+          delete reqToMsgRef.current[ev.requestId]
           const targetThread = activeThreadRef.current
           activeReqIdRef.current = null
           activeThreadRef.current = null
@@ -268,7 +287,7 @@ export function useChat({
         }
       }
     },
-    [onAuditChanged, refreshThreads],
+    [discardBatch, onAuditChanged, refreshThreads],
   )
 
   const send = useCallback(async () => {
@@ -393,7 +412,11 @@ export function useChat({
                 ? 'unknown_outcome'
                 : 'failed'
         updateProposalStatus(proposal.threadId, proposal.proposalId, nextStatus)
-        setError(`Action not executed (${code}).`)
+        setError(
+          code === 'audit_uncertain'
+            ? 'Launch outcome unknown. Check Activity before trying again. Further launches are blocked until restart.'
+            : `Action not executed (${code}).`,
+        )
       } finally {
         onAuditChanged?.()
       }

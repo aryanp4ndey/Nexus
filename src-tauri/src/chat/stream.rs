@@ -79,6 +79,9 @@ impl NdjsonParser {
             if trimmed.is_empty() {
                 continue;
             }
+            if self.saw_done {
+                return Err(ChatError::MalformedStream);
+            }
             let text = std::str::from_utf8(trimmed).map_err(|_| ChatError::MalformedStream)?;
             let parsed: RawStreamFrame =
                 serde_json::from_str(text).map_err(|_| ChatError::MalformedStream)?;
@@ -99,10 +102,8 @@ impl NdjsonParser {
                     }
                 }
                 if let Some(calls) = msg.tool_calls {
-                    let valid: Vec<RawToolCall> =
-                        calls.into_iter().filter(|c| c.function.is_some()).collect();
-                    if !valid.is_empty() {
-                        frames.push(ParsedFrame::ToolCalls(valid));
+                    if !calls.is_empty() {
+                        frames.push(ParsedFrame::ToolCalls(calls));
                     }
                 }
             }
@@ -162,6 +163,7 @@ mod tests {
             vec![
                 ParsedFrame::Delta("नमस्ते ".into()),
                 ParsedFrame::Delta("NEXUS".into()),
+                ParsedFrame::ToolCalls(vec![RawToolCall { function: None }]),
                 ParsedFrame::Done {
                     prompt_tokens: Some(12),
                     eval_tokens: Some(4),

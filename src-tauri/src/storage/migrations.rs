@@ -96,7 +96,7 @@ pub fn reconcile_incomplete_executions(
                AND NOT EXISTS (
                  SELECT 1 FROM audit_events t
                  WHERE t.request_id = e.request_id
-                   AND t.stage IN ('dispatched', 'completed', 'failed', 'unknown_outcome')
+                   AND t.stage IN ('dispatched', 'completed', 'failed', 'expired', 'unknown_outcome')
                );",
         )
         .map_err(|e| map_sqlite_error(&e))?;

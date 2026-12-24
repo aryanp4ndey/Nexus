@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 publish = false
 description = "NEXUS desktop workspace"
@@ -20,6 +20,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "backup"] }
@@ -29,5 +30,4 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
 ts-rs = "11"

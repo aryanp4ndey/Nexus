@@ -494,6 +494,7 @@ pub async fn list_apps(
 #[tauri::command]
 pub async fn set_app_policy(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     request: SetAppPolicyRequest,
 ) -> Result<Vec<AppEntry>, ActionError> {
     if request.protocol != PROTOCOL {
@@ -501,8 +502,15 @@ pub async fn set_app_policy(
     }
     let storage = Arc::clone(app.state::<Arc<Storage>>().inner());
     let broker = Arc::clone(app.state::<Arc<ActionBroker>>().inner());
+    if window.label() != "main" {
+        return Err(ActionError::ConfirmationUnavailable);
+    }
+    let owner = window
+        .hwnd()
+        .map_err(|_| ActionError::ConfirmationUnavailable)?
+        .0 as isize;
     tauri::async_runtime::spawn_blocking(move || {
-        broker.set_policy(&storage, request.catalog_id, request.policy)
+        broker.set_policy(&storage, request.catalog_id, request.policy, owner)
     })
     .await
     .map_err(|_| ActionError::Busy)?
@@ -646,6 +654,11 @@ mod tests {
                 .unwrap()
                 .contains(&json!(perm)));
         }
+        // No restore UI with native authorization exists yet.
+        assert!(!main["permissions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("allow-restore-backup")));
         assert!(main.get("remote").is_none() && panel.get("remote").is_none());
     }
 
