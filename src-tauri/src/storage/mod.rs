@@ -679,6 +679,52 @@ mod tests {
     }
 
     #[test]
+    fn v080_profile_survives_candidate_open_and_restart() {
+        // v0.8.0 shipped schema 1. Seed the old shape independently of the
+        // current worker so a future schema change still exercises upgrade.
+        let db = temp_db("v080");
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(include_str!("../../migrations/0001_init.sql"))
+            .unwrap();
+        conn.execute_batch(r#"
+            PRAGMA user_version = 1;
+            INSERT INTO threads VALUES ('t','Upgrade fixture','2026','2026',NULL);
+            INSERT INTO messages VALUES ('u','t',1,'user','Synthetic question',NULL,'completed','2026',NULL);
+            INSERT INTO messages VALUES ('a','t',2,'assistant','Synthetic answer','fixture','completed','2026',NULL);
+            INSERT INTO preferences VALUES ('reduced_motion','true','2026');
+            INSERT INTO preferences VALUES ('selected_model','"fixture"','2026');
+            INSERT INTO app_policy VALUES ('calculator','disabled','2026');
+            INSERT INTO audit_events VALUES ('e','r','2026','settings','policy_update','calculator','committed','disabled');
+        "#).unwrap();
+        drop(conn);
+        let backup = validated_backup_dir(&db).unwrap().join("v080.db");
+        fs::copy(&db, &backup).unwrap();
+        let original = fs::read(&backup).unwrap();
+
+        for _ in 0..2 {
+            let storage = Storage::open_at(db.clone());
+            assert_eq!(storage.status().unwrap().health, StorageHealth::Healthy);
+            let thread = storage.read_thread("t".into()).unwrap();
+            assert_eq!(thread.thread.title, "Upgrade fixture");
+            assert_eq!(thread.messages.len(), 2);
+            assert_eq!(thread.messages[0].content, "Synthetic question");
+            assert_eq!(thread.messages[1].content, "Synthetic answer");
+            let prefs = storage.get_preferences().unwrap();
+            assert!(prefs.reduced_motion);
+            assert_eq!(prefs.selected_model.as_deref(), Some("fixture"));
+            assert_eq!(
+                storage.get_app_policy("calculator").unwrap(),
+                AppPolicyValue::Disabled
+            );
+            let events = storage.list_audit(10, 0).unwrap().events;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].result_code, "disabled");
+            storage.shutdown().unwrap();
+            assert_eq!(fs::read(&backup).unwrap(), original);
+        }
+    }
+
+    #[test]
     fn concurrent_requests_backup_restore_and_clean_shutdown() {
         let db = temp_db("concurrent");
         let storage = Arc::new(Storage::open_at(db.clone()));

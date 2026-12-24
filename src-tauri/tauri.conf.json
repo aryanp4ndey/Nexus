@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "NEXUS",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "identifier": "dev.nexus.workspace",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -55,7 +55,9 @@
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "windows": {
+      "webviewInstallMode": { "type": "skip" },
       "nsis": {
+        "installerHooks": "windows/installer-hooks.nsh",
         "installMode": "currentUser"
       }
     }

@@ -2,7 +2,7 @@
 
 A local-first Windows desktop assistant for inspecting system load, asking a local model for help and opening approved applications from the keyboard.
 
-**v0.8.0 · M8 accepted** · Press **Ctrl+Alt+Space** while NEXUS is running. Monitor local resources, chat with an installed Ollama model and review requests to open Calculator or Notepad. [Evidence and open checks](PROGRESS.md)
+**v0.9.0 · Local Windows release candidate** · Press **Ctrl+Alt+Space** while NEXUS is running. Monitor local resources, chat with an installed Ollama model and review requests to open Calculator or Notepad. [Setup, upgrade and retention guide](docs/WINDOWS-RC.md) · [Evidence and open checks](PROGRESS.md)
 
 ## Keyboard and tray
 
@@ -47,7 +47,7 @@ Pop-Location
 pnpm installer
 ```
 
-`pnpm build` produces web assets only. The installer command rebuilds those assets and produces the Windows executable in `src-tauri/target/release/` and a per-user NSIS setup executable in `src-tauri/target/release/bundle/nsis/`. The first build needs network access for uncached dependencies and packaging tools. This preview is unsigned. Installation on a clean machine is pending.
+`pnpm build` produces web assets only. The installer command rebuilds those assets and produces the Windows executable in `src-tauri/target/release/` and a per-user NSIS setup executable in `src-tauri/target/release/bundle/nsis/`. The first build needs network access for uncached dependencies and packaging tools. The unsigned candidate requires WebView2 to be installed separately. Silent install, upgrade and removal passed on disposable Windows profiles. See the [interactive and runtime checks deferred to M10](docs/WINDOWS-RC.md#t9-manual-acceptance).
 
 ## MVP scope
 

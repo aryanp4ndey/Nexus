@@ -2,6 +2,12 @@
 
 **Approved MVP design · Windows 11 x64 · 2026-12-23**
 
+## Windows release candidate (v0.9.0)
+
+The per-user x64 NSIS candidate keeps `dev.nexus.workspace`, schema 1 and both profile paths unchanged. [Installer hooks](src-tauri/windows/installer-hooks.nsh) check the session mutex used by the locked Tauri single-instance plugin before the maintenance page and at install or removal. A present mutex or unexpected access error stops setup. Recheck the mutex name when changing the plugin, its semver feature or the bundle identifier. The probe is a point-in-time check. It cannot prevent a concurrent launch after the check or detect holders in another session. Standard NSIS file-in-use handling still applies.
+
+Setup checks the EdgeUpdate registration for WebView2 and leaves runtime provisioning to the operator. Removal does not require a healthy runtime. The installer grants no new webview permissions. See the [Windows guide](docs/WINDOWS-RC.md) for retention and upgrade behavior.
+
 ## M8 integration and security changes (v0.8.0)
 
 - The SQLite worker is the sole connection owner for ordinary requests. Admission uses a nonblocking shared workflow guard held across model discovery, generation and persistence, or broker authorization through its final audit attempt. Restore takes exclusive access before enqueueing and returns busy on contention. Closing the worker drops the only sender so already accepted work drains without needing a free queue slot.

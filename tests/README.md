@@ -1,6 +1,6 @@
 # Acceptance cases
 
-M1–M7 include Rust unit tests near the logic (including mock Ollama loopback server tests in `src-tauri/src/chat/` and the T7 authorization matrix in `src-tauri/src/actions/`), UI tests in [App.test.tsx](../src/app/App.test.tsx), [Palette.test.tsx](../src/features/palette/Palette.test.tsx), [ShortcutEditor.test.tsx](../src/features/session/ShortcutEditor.test.tsx), [Inspector.test.tsx](../src/features/system/Inspector.test.tsx), [StorageViews.test.tsx](../src/features/session/StorageViews.test.tsx), [MarkdownContent.test.tsx](../src/features/chat/MarkdownContent.test.tsx), and [ChatWorkspace.test.tsx](../src/features/chat/ChatWorkspace.test.tsx), plus the manual Windows hotkey fixture in [shortcut_probe.rs](../src-tauri/tests/shortcut_probe.rs). Run the [verification commands](../README.md) before the native smoke check. T1–T8 are accepted locally. T9 and T10 remain planned.
+M1–M7 include Rust unit tests near the logic (including mock Ollama loopback server tests in `src-tauri/src/chat/` and the T7 authorization matrix in `src-tauri/src/actions/`), UI tests in [App.test.tsx](../src/app/App.test.tsx), [Palette.test.tsx](../src/features/palette/Palette.test.tsx), [ShortcutEditor.test.tsx](../src/features/session/ShortcutEditor.test.tsx), [Inspector.test.tsx](../src/features/system/Inspector.test.tsx), [StorageViews.test.tsx](../src/features/session/StorageViews.test.tsx), [MarkdownContent.test.tsx](../src/features/chat/MarkdownContent.test.tsx), and [ChatWorkspace.test.tsx](../src/features/chat/ChatWorkspace.test.tsx), plus the manual Windows hotkey fixture in [shortcut_probe.rs](../src-tauri/tests/shortcut_probe.rs). Run the [verification commands](../README.md) before the native smoke check. M1–M9 are accepted locally. Four T9 checks are [deferred to T10](../PROGRESS.md#approved-deferrals-to-m10--2026-12-24) and remain unverified.
 
 ## T1 desktop smoke check
 
@@ -41,6 +41,12 @@ Each row starts with an isolated broker and a recording launch adapter. Assert e
 | Result write fails after successful spawn | 1 | Visible warning and further launches blocked until recovery |
 
 Use [engineering instructions](../AGENTS.md) for the planned command set. Store sanitized evidence only. Never commit real model conversations, screen captures with personal content, local profiles or live databases.
+
+## T9 Windows release candidate
+
+Follow the [disposable-profile procedure](../docs/WINDOWS-RC.md#t9-manual-acceptance). On a development host with Tauri's cached NSIS 3.13 compiler and WebView2 installed, run `./tests/windows/Test-Preflight.ps1`. It compiles non-installing probes for a synthetic missing runtime, an isolated held mutex and a ready system. The probes do not run either setup package. The locked Rust suite includes `v080_profile_survives_candidate_open_and_restart` with a disposable schema-1 database. These checks complement the live installer cases.
+
+[Test-Installed.ps1](windows/Test-Installed.ps1) is an opt-in Windows PowerShell 5.1 coordinator. Only with explicit authorization for elevated temporary account creation and removal, run it in a trusted checkout with a fresh `-RunId ([guid]::NewGuid().ToString('N').Substring(0,10))` and an existing `test-results` directory. Leave worker arguments unset. It pins both installer hashes, runs standard-user silent tests, terminates only verified test children after close-to-tray, then removes the temporary users and profiles. Check both completion markers, hotkey observations and cleanup in `test-results/m9-<RunId>.txt`. Inspect any timeout before proceeding. Never substitute a personal account.
 
 ## T8 integration gate
 

@@ -2,7 +2,7 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
-M1–M8 are accepted locally. The [evidence ledger](PROGRESS.md#m8-integration-and-polish) records the M2 shortcut recovery check, M8 benchmarks, soak results and user-verified Windows checks. M9 awaits authorization.
+M1–M9 are accepted locally. [M9 closeout](PROGRESS.md#m9-windows-release-candidate) records four [packaged checks](docs/WINDOWS-RC.md#t9-manual-acceptance) deferred to M10. M10 awaits approval.
 
 ## Release promise
 

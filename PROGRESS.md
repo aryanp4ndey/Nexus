@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-24 · M8 integration and polish accepted (v0.8.0)**. [M8 evidence and manual acceptance](#m8-integration-and-polish). M9 awaits authorization.
+**2026-12-24 · M9 accepted locally (v0.9.0)**. [Installation evidence and four M10 deferrals](#m9-windows-release-candidate). M10 awaits approval.
 
 ## M0 · Planning and assessment
 
@@ -158,6 +158,38 @@ The user personally completed all six physical Windows checks and approved M8 on
 | Accessibility and display scaling | Passed |
 
 M8 is closed. The installer checksum matched the recorded SHA-256 at closeout. Clean-profile installation, upgrade and uninstall validation belong to M9. No M9 implementation has started.
+
+## M9 Windows release candidate
+
+**2026-12-24 · M9 closed with four user-approved deferrals.** Based on M8 `82b536f02103323480f6031d1b13e54f57833191`. The user accepted the scripted lifecycle.
+
+- Kept per-user x64 NSIS, identifier `dev.nexus.workspace`, both storage paths, schema 1, production Rust/React behavior and capabilities. Updated version metadata and added prerequisite and running-instance checks. The candidate checks for an existing WebView2 registration without installing a runtime. It does not install Ollama or acquire models.
+- Development host observed through Windows CIM and registry checks: Windows 11 Pro x64 10.0.26300.10253, WebView2 Runtime 159.0.4402.78, Node 22.19.0, pnpm 11.10.0, Rust and Cargo 1.97.1. Existing Tauri NSIS 3.13 toolchain. This is one configured development host. Two clean profiles were tested on this host. Fresh-machine compatibility is unknown.
+- `./tests/windows/Test-Preflight.ps1` passed three non-installing NSIS macro checks. The missing-runtime registry fixture and held test mutex stopped with code 2. The actual WebView2 registration and released mutex returned 0. The fixture uses an isolated mutex and makes no registry changes. Actual silent running-instance checks are recorded below. Interactive maintenance and independent file locks remain unverified.
+- Targeted `cargo test --locked --lib v080_profile` passed. A disposable v0.8.0 schema fixture reopened twice with the synthetic thread, both messages, reduced motion, selected model, disabled Calculator policy, one audit row and byte-identical backup. No change to the baseline SQL migration. The separate installation run below extends this evidence.
+- Clean checkout from the M8 Git index plus the reviewed uncommitted M9 build and test files under ignored `test-results/m9-rc`. Compared hashes for 97 files before building. No existing node_modules, dist or Cargo target in the checkout. Reused machine dependency caches. This build preceded the M9 closeout commit.
+- `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (27 passed), `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (45 passed, three opt-in library cases and the interactive shortcut fixture excluded). The unavailable-service and redirect test passed against isolated loopback endpoints. The separate opt-in `chat::tests::live_ollama_stream_probe` using Ollama 0.40.25 and installed `gemma4:12b` passed discovery and stream startup. This probe stops after response headers. Installed UI checks with and without the service moved to M10.
+- `pnpm installer` passed the production frontend build and locked Tauri x64 NSIS build. Vite warned about a chunk over 500 kB. Verified the generated current-user configuration, identifier, installer hooks and disabled WebView2 download. Product version 0.9.0. The copy in `src-tauri/target/release/bundle/nsis/` matches the clean build.
+- `NEXUS_0.9.0_x64-setup.exe` is 3,568,419 bytes, SHA-256 `7802C78CE1633DA286B26B6B3FAA8EEBA8ACA4EA7747483DF3B5C1913C013056`. The preserved v0.8.0 installer still matches SHA-256 `D7C702ED8DC5155F6485AE907B4C7B2375D19C1BA01C140EEF855E613A45FB05`. Both returned Authenticode `NotSigned`.
+
+### T9 silent installation evidence · 2026-12-24
+
+- [Test-Installed.ps1](tests/windows/Test-Installed.ps1), local log `test-results/m9-ca062e8b5a.txt`. Approved elevated account management only. Both installers ran under temporary standard users with empty per-user paths. Verified both installer hashes again afterward. No product code or packaging changes, suite or benchmark reruns.
+- A passed NSIS `/S` clean install, version and Start/desktop targets. Launch created a responsive window, database and Ctrl+Alt+Space binding. With the app open, setup and uninstall (synchronous `/S _?=<install directory>`) both returned 2. The same process remained responsive with unchanged executable hash and registration. Normal silent uninstall returned 0.
+- B passed v0.8.0 install and launch, synthetic SQLite and shortcut seeding, in-place v0.9.0 installation, launch, silent uninstall with default retention, reinstall and relaunch. Verified database integrity, thread and both messages, model preference, reduced motion, disabled Calculator policy, single audit event, Ctrl+Alt+J file and backup SHA-256 `BBD896A85226067138174B11CBF23CF2483CDC0F2FFA06F881B6BD436422CBB7` at all four checkpoints. The custom chord was occupied during both candidate launches and available after exit.
+- Both removals cleared executable, uninstaller, Start and desktop links and Installed apps registration. Close hid each app to tray, so the harness terminated only its own verified disposable child after testing the guards. Verified process exit and hotkey release. No graceful tray-quit claim. Confirmed no remaining test accounts, profile directories or NEXUS processes.
+- Blocked on this host: installed offline UI needs a machine without a listener on fixed loopback port 11434. Shared Ollama remained active. Silent runs omit wizard pages and do not establish rendered UI, installed chat streaming, interruption recovery, tray behavior or installer defaults shown to users.
+
+### Approved deferrals to M10 · 2026-12-24
+
+All four cases remain unverified. The user approved moving them to [final packaged verification](docs/WINDOWS-RC.md#t9-manual-acceptance).
+
+1. Installed operation without Ollama.
+2. Installed chat and rendered UI, including streaming and interruption recovery.
+3. Interactive installer screens and retention choices.
+4. Graceful tray shutdown and visual cleanup of the packaged app.
+
+Closeout verified the candidate checksum against the build record, reviewed staged paths and contents, and checked formatting, local links and Git whitespace. Existing suites, benchmarks and installation runs were reused. M10 requires separate authorization.
 
 ## Tracking rule
 
