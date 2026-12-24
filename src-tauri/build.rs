@@ -26,6 +26,16 @@ fn main() {
         "set_app_policy",
         "request_launch",
         "deny_proposal",
+        "get_voice_status",
+        "list_audio_devices",
+        "set_voice_devices",
+        "start_voice_recording",
+        "stop_voice",
+        "transcribe_voice",
+        "play_voice_test",
+        "list_voices",
+        "set_speech_settings",
+        "test_tts_voice",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare NEXUS resources and permissions");

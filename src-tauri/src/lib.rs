@@ -6,6 +6,7 @@ mod monitor;
 mod runtime;
 mod shortcut;
 mod storage;
+mod voice;
 use std::sync::{atomic::Ordering, Arc};
 use tauri::{Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -39,9 +40,12 @@ pub fn run() {
             let db_path = app.path().app_local_data_dir()?.join("nexus.db");
             app.manage(Arc::new(storage::Storage::open_at(db_path)));
             app.manage(Arc::new(actions::ActionBroker::new()));
-            app.manage(
-                chat::ChatEngine::new().expect("NEXUS could not initialize local AI client"),
-            );
+            let voice_engine = Arc::new(voice::VoiceEngine::new());
+            app.manage(Arc::clone(&voice_engine));
+            let chat_engine =
+                chat::ChatEngine::new().expect("NEXUS could not initialize local AI client");
+            chat_engine.set_voice(voice_engine);
+            app.manage(chat_engine);
             app.manage(shortcut::Binding::init(app.handle()));
             if desktop::install_tray(app.handle()).is_err() {
                 eprintln!("Tray unavailable. Closing the main window will quit NEXUS.");
@@ -109,7 +113,17 @@ pub fn run() {
             ipc::list_apps,
             ipc::set_app_policy,
             ipc::request_launch,
-            ipc::deny_proposal
+            ipc::deny_proposal,
+            ipc::get_voice_status,
+            ipc::list_audio_devices,
+            ipc::set_voice_devices,
+            ipc::start_voice_recording,
+            ipc::stop_voice,
+            ipc::transcribe_voice,
+            ipc::play_voice_test,
+            ipc::list_voices,
+            ipc::set_speech_settings,
+            ipc::test_tts_voice
         ])
         .build(tauri::generate_context!())
         .expect("NEXUS could not start the desktop runtime")
@@ -127,7 +141,8 @@ pub fn run() {
                 if !broker.wait_in_flight(std::time::Duration::from_secs(2)) {
                     eprintln!("Action drain incomplete. Check Activity on restart.");
                 }
-                // 5-6: Stop background monitoring, then drain and close SQLite.
+                // 5-6: Stop background monitoring and audio, then drain and close SQLite.
+                app.state::<Arc<voice::VoiceEngine>>().shutdown();
                 app.state::<monitor::Monitor>().shutdown();
                 if app.state::<Arc<storage::Storage>>().shutdown().is_err() {
                     eprintln!("Storage shutdown incomplete.");

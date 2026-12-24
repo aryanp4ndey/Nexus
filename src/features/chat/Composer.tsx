@@ -1,5 +1,10 @@
-import { Activity, Copy, RefreshCw, Send, Square, X } from 'lucide-react'
-import type { KeepAliveOption, OllamaStatus, SnapshotPreview } from '../../shared/ipc/bindings'
+import { Activity, Copy, Mic, MicOff, RefreshCw, Send, Square, X } from 'lucide-react'
+import type {
+  KeepAliveOption,
+  OllamaStatus,
+  SnapshotPreview,
+  VoiceStatus,
+} from '../../shared/ipc/bindings'
 import { RECOMMENDED_MODEL } from './useChat'
 
 const KEEP_ALIVE_LABELS: Record<KeepAliveOption, string> = {
@@ -26,6 +31,8 @@ export function Composer({
   snapshot,
   onAttachSnapshot,
   onClearSnapshot,
+  voice,
+  onToggleVoice,
 }: {
   draft: string
   onEdit: (v: string) => void
@@ -43,6 +50,8 @@ export function Composer({
   snapshot: SnapshotPreview | null
   onAttachSnapshot: () => void
   onClearSnapshot: () => void
+  voice?: VoiceStatus | null
+  onToggleVoice?: () => void
 }) {
   const models = ollama?.models ?? []
   const savedMissing =
@@ -79,6 +88,38 @@ export function Composer({
             Ephemeral for this turn only. Assistant replies mentioning these values may be saved in
             history.
           </p>
+        </div>
+      )}
+      {voice?.state === 'recording' && (
+        <div className="voice-indicator" role="status" aria-live="polite">
+          <span className="voice-dot" aria-hidden="true" />
+          <span>
+            Recording ({Math.floor(voice.elapsedMs / 1000)}s /{' '}
+            {Math.floor(voice.maxDurationMs / 1000)}
+            s){voice.speechDetected ? ' · Speech detected' : ''}
+          </span>
+          <span className="voice-meter" aria-hidden="true">
+            <span
+              className="voice-meter-fill"
+              style={{ width: `${Math.min(100, Math.round(voice.inputLevel * 400))}%` }}
+            />
+          </span>
+          <span className="voice-privacy">
+            Raw audio stays in memory only; submitted transcripts follow history rules.
+          </span>
+        </div>
+      )}
+      {voice?.state === 'speaking' && (
+        <div className="voice-indicator" role="status" aria-live="polite">
+          <span>Speaking response ({voice.voiceId})…</span>
+          <button type="button" className="secondary ml-auto" onClick={onStop}>
+            Stop speaking
+          </button>
+        </div>
+      )}
+      {voice?.state === 'error' && voice.error && (
+        <div className="chat-banner error" role="alert">
+          {voice.error}
         </div>
       )}
       <div className="composer">
@@ -144,6 +185,17 @@ export function Composer({
           >
             <Activity size={13} />
             Attach snapshot
+          </button>
+          <button
+            type="button"
+            className={voice?.state === 'recording' ? 'secondary voice-active' : 'secondary'}
+            aria-label={voice?.state === 'recording' ? 'Stop voice capture' : 'Start voice capture'}
+            aria-pressed={voice?.state === 'recording'}
+            disabled={generating || !onToggleVoice}
+            onClick={onToggleVoice}
+          >
+            {voice?.state === 'recording' ? <MicOff size={13} /> : <Mic size={13} />}
+            {voice?.state === 'recording' ? 'Stop mic' : 'Voice'}
           </button>
           <span className="ml-auto tabular-nums text-[11px]">
             {draft.length > 0 && `${draft.length.toLocaleString()} / 12,000`}

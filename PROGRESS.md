@@ -1,6 +1,30 @@
 # NEXUS progress
 
-**2026-12-24 · NEXUS v1.0.0 accepted locally, M1–M10 complete.** [Final evidence](#m10-final-release-verification) · [Release notes and acceptance matrix](docs/RELEASE-1.0.0.md#mvp-acceptance-matrix).
+**2026-12-24 · Phase II P1 Voice Intelligence conditionally accepted for private local use.** [MVP v1.0.0 evidence](#m10-final-release-verification) · [Release notes and acceptance matrix](docs/RELEASE-1.0.0.md#mvp-acceptance-matrix).
+
+## Phase II · P1 Voice Intelligence (Conditionally accepted · Private local use)
+
+- **Option A cleanup**: Removed `src-tauri/target/debug`, `test-results/m10-final`, and `test-results/m9-rc` (`~32.80 GiB` logical, `28.246 GiB` reclaimed on `D:`); verified `NEXUS_1.0.0_x64-setup.exe` SHA-256 unchanged (`3D627E0E9A5E0E19F95C8F5776FE39EA6A4369C932D635D227E435AAD8A7810C`).
+- **Native CPAL/WASAPI & Rubato foundation (`src-tauri/src/voice/audio.rs`)**: Explicit Push-to-Talk capture and streaming playback (`StreamingAudioSink` `sync_channel(8)`) behind `AudioBackend`; real-time callbacks only `try_send` into a bounded `sync_channel(64)` for off-callback `16 kHz` Rubato resampling (`nexus-voice-capture`); `30 s` (`480,000` sample) in-memory cap, zero raw audio persisted, immediate device release on stop.
+- **Silero VAD v5 ONNX (`src-tauri/src/voice/vad.rs`)**: `ort = "=2.0.0-rc.15"` executing `silero_vad.onnx` (`16 kHz`, `512`-sample frames + `64`-sample context, `[2, 1, 128]` state reset per session, silence-only rejection); `EnergyVad` preserved for tests/fallback.
+- **Whisper CUDA GPU STT (`src-tauri/src/voice/stt.rs`, `WhisperCudaStt`)**: Official `ggml-org/whisper.cpp` `b5907` CUDA 12.4 (`whisper.dll` + `ggml-cuda.dll` loaded via `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32` from `%LOCALAPPDATA%\dev.nexus.workspace\runtimes\whisper-cuda\Release\`), persistent lazy `whisper_context` on `ggml-large-v3-turbo-q5_0.bin`, zero temp WAV files, `abort_callback` cancellation, `detect_script`, and bilingual Hinglish `initial_prompt`.
+- **Kokoro CPU TTS, incremental delivery & multilingual normalization (`src-tauri/src/voice/g2p.rs`, `tts.rs`, `mod.rs`)**: `ChatEngine` streams visible `ParsedFrame::Delta`s to `SpeechStreamHandle` (`StreamingSpeechBuffer` + `sync_channel(16)` clause queue), stripping Markdown/code fences/URLs and normalizing English, Devanagari Hindi, and Romanized Hinglish (`normalize_for_speech`, `normalize_romanized_hindi_for_g2p`, `segment_for_speech`). `EspeakPhonemizer` (`1.52.0` user-local MSI, **GPLv3 eval-only**) feeds CPU `KokoroTtsEngine` (`model_quantized.onnx` `intra_threads(4)` + `bm_george`/`bm_daniel`/`bm_lewis`/`hm_omega`/`hm_psi`/`af_heart`/`hf_alpha` + `tokenizer.json`). Shared `OnceLock` ONNX Runtime `Environment` (`shared_ort_env`) prevents `SileroVad`/`KokoroTtsEngine` double-init panics.
+- **Voice controls & half-duplex protection (`Composer.tsx`, `ChatWorkspace.tsx`, `Views.tsx`)**: Main-window-only voice IPC, Push-to-Talk & Speaking indicators with **Stop speaking** button, Settings controls (Audio devices, Speak assistant responses, Voice identity, Speech rate, Volume, Test output/voice, Stop speaking), and half-duplex cancellation (`start_recording` cancels active playback/streaming TTS; thread switch calls `stopVoice`).
+- **Downloaded assets (outside Git in `%LOCALAPPDATA%\dev.nexus.workspace\`)**: `silero_vad.onnx` (`2,204,103` B, MIT), `ggml-large-v3-turbo-q5_0.bin` (`574,041,195` B, MIT), Kokoro `model_quantized.onnx` (`92,361,116` B, Apache-2.0) + `tokenizer.json` + 7 voice embeddings (`522,240` B each), `whisper-bin-win-cuda-12.4.0-x64.zip` (`b5907`), and `espeak-ng` `1.52.0` MSI (GPLv3 eval-only).
+- **Measured performance & verification**:
+  - Frontend: `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (`8` files, `28` tests), `pnpm build` passed.
+  - Rust: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (`58` passed, `0` failed, `7` ignored).
+  - Live `RTX 5060 Ti` probes: `WhisperCudaStt` (`CUDA0`, `573.45 MB`) cold **`885–1399 ms`**, warm **`144–172 ms`** (`RTF 0.014–0.051`); `Kokoro-82M` CPU (`intra_threads(4)`) cold **`1453 ms`** (`5600 ms` audio, `RTF 0.259`), warm **`603–1376 ms`** (`RTF 0.148–0.160`); 3-model co-residency (`gemma4:12b` resident at `8,054,133,226` B VRAM, total GPU `9500–9590 MiB / 16311 MiB`, no eviction).
+  - Live human acceptance checks: English, Devanagari Hindi, and Hinglish microphone transcription; audible incremental speech output (`bm_george`); audible **Stop speaking** cancellation above the composer; and immediate speech cancellation on thread switch without stale playback.
+- **Explicitly documented P1 limitations & open items**:
+  - The `300 ms` TTS first-audio latency target remains unverified.
+  - The `1.2 s` integrated voice response target remains unmeasured.
+  - Natural Hinglish quality has limitations (Whisper `auto` language-ID/phonetic quirks and Kokoro Romanized-Hindi G2P).
+  - English (`bm_george`) and Hindi (`hm_omega` / `hm_psi`) speaker embeddings differ.
+  - Kokoro voice naturalness and prosody remain a future improvement.
+  - In-process native Whisper FFI faults can terminate the NEXUS host process.
+  - eSpeak NG remains private local evaluation-only (`GPLv3`).
+  - Production voice asset distribution and licensing remain unresolved.
 
 ## M0 · Planning and assessment
 

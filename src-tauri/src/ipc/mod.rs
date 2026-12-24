@@ -20,9 +20,18 @@ use crate::storage::{
     },
     Storage,
 };
+#[cfg(test)]
+use crate::voice::types::{AudioDeviceInfo, AudioDirection, TranscriptScript, VoiceState};
 use crate::{
     desktop::{self, Desktop},
     shortcut::{Binding, ShortcutStatus},
+    voice::{
+        types::{
+            SpeechSettings, TranscriptionResult, VoiceDeviceList, VoiceError, VoiceInfo,
+            VoiceStatus,
+        },
+        VoiceEngine,
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::Ordering;
@@ -558,6 +567,212 @@ pub async fn deny_proposal(
     .map_err(|_| ActionError::Busy)?
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetVoiceDevicesRequest {
+    protocol: u8,
+    input_id: Option<String>,
+    output_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct StartVoiceRequest {
+    protocol: u8,
+    thread_id: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_voice_status(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    app.state::<Arc<VoiceEngine>>().status()
+}
+
+#[tauri::command]
+pub async fn list_audio_devices(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<VoiceDeviceList, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.list_devices())
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
+#[tauri::command]
+pub fn set_voice_devices(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: SetVoiceDevicesRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    app.state::<Arc<VoiceEngine>>()
+        .set_devices(request.input_id, request.output_id)
+}
+
+#[tauri::command]
+pub async fn start_voice_recording(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StartVoiceRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.start_recording(request.thread_id))
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
+#[tauri::command]
+pub async fn stop_voice(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.stop())
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
+#[tauri::command]
+pub async fn transcribe_voice(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StartVoiceRequest,
+) -> Result<TranscriptionResult, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.stop_and_transcribe(request.thread_id))
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSpeechSettingsRequest {
+    protocol: u8,
+    enabled: bool,
+    voice_id: String,
+    rate: f32,
+    volume: f32,
+}
+
+#[tauri::command]
+pub fn list_voices(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<Vec<VoiceInfo>, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    Ok(app.state::<Arc<VoiceEngine>>().list_voices())
+}
+
+#[tauri::command]
+pub fn set_speech_settings(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: SetSpeechSettingsRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    app.state::<Arc<VoiceEngine>>()
+        .set_speech_settings(SpeechSettings {
+            enabled: request.enabled,
+            voice_id: request.voice_id,
+            rate: request.rate,
+            volume: request.volume,
+        })
+}
+
+#[tauri::command]
+pub async fn test_tts_voice(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.test_tts_voice())
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
+#[tauri::command]
+pub async fn play_voice_test(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: StatusRequest,
+) -> Result<VoiceStatus, VoiceError> {
+    if request.protocol != PROTOCOL {
+        return Err(VoiceError::UnsupportedProtocol);
+    }
+    if window.label() != "main" {
+        return Err(VoiceError::PermissionDenied);
+    }
+    let voice = Arc::clone(app.state::<Arc<VoiceEngine>>().inner());
+    tauri::async_runtime::spawn_blocking(move || voice.play_test_tone())
+        .await
+        .map_err(|_| VoiceError::Busy)?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -648,6 +863,16 @@ mod tests {
             "allow-set-app-policy",
             "allow-request-launch",
             "allow-deny-proposal",
+            "allow-get-voice-status",
+            "allow-list-audio-devices",
+            "allow-set-voice-devices",
+            "allow-start-voice-recording",
+            "allow-stop-voice",
+            "allow-transcribe-voice",
+            "allow-play-voice-test",
+            "allow-list-voices",
+            "allow-set-speech-settings",
+            "allow-test-tts-voice",
         ] {
             assert!(!panel["permissions"]
                 .as_array()
@@ -736,6 +961,19 @@ mod tests {
             ActionExecutionResult::decl(),
             SetAppPolicyRequest::decl(),
             ProposalIdRequest::decl(),
+            VoiceState::decl(),
+            AudioDirection::decl(),
+            AudioDeviceInfo::decl(),
+            VoiceDeviceList::decl(),
+            VoiceStatus::decl(),
+            VoiceInfo::decl(),
+            SpeechSettings::decl(),
+            SetSpeechSettingsRequest::decl(),
+            TranscriptScript::decl(),
+            TranscriptionResult::decl(),
+            VoiceError::decl(),
+            SetVoiceDevicesRequest::decl(),
+            StartVoiceRequest::decl(),
         ] {
             expected.push_str(&format!("export {binding}\n"));
         }

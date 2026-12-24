@@ -61,4 +61,18 @@ These capabilities define NEXUS's long-term identity as a JARVIS-inspired person
 | 5 | Developer tools and terminal integration | Separate risk review, workspace boundaries, process limits and secret handling |
 | 6 | Wider GPU support and distribution | Additional hardware test matrix, signing strategy and upgrade validation |
 
+## Phase II · JARVIS evolution (`P1–P7`)
+
+The M1–M10 MVP roadmap above is complete and preserved as historical documentation. Phase II evolves NEXUS across seven security-gated milestones enforcing all nine committed post-MVP requirements:
+
+| Gate | Milestone | Scope | Privacy & security gate |
+| --- | --- | --- | --- |
+| P1 | Voice Intelligence | **Conditionally accepted for private local use** — Native WASAPI/CPAL capture & streaming playback, Rubato resampling, Silero VAD v5 ONNX, in-process `WhisperCudaStt` (`b5907`), `EspeakPhonemizer` (GPLv3 eval-only) + `Kokoro-82M` incremental clause TTS, half-duplex & `Stop`/thread-switch cancellation (see `PROGRESS.md` for P1 latency/licensing/naturalness limits) | Explicit mic trigger, visible recording/speaking indicator, bounded buffers/queues, zero raw audio persisted, main-window-only voice IPC |
+| P2 | Real-Time Conversation | Opt-in local wake word, interruptible TTS (barge-in), duplex turn-taking | Hardware/software mute kill-switch, rate-limited wake triggers, local-only wake engine |
+| P3 | Visual Intelligence | Permission-controlled window/screen capture, preview-before-send, local VLM | Per-capture consent, window exclusion, immediate in-memory image disposal |
+| P4 | Intelligent Memory | Hybrid local memory (SQLite FTS5 + local embeddings), opt-in fact extraction | Provenance links, inspect/edit/delete controls, encryption-at-rest evaluation |
+| P5 | Advanced Computer Control | Expanded typed catalog, bounded multi-step plans | Per-step/plan native confirmation, fail-closed audit, no arbitrary shell |
+| P6 | Proactive Intelligence | Reminders, anomaly nudges, user-approved automations | Quiet hours, cooldowns, opt-in triggers, full suggestion/action audit |
+| P7 | Unified JARVIS Experience | End-to-end voice + vision + memory + control, Core reactivity, hardening | Full Phase II threat-model audit, signing strategy, clean-machine checks |
+
 Select a source license with the owner and review dependency, icon, font and model redistribution terms before publication. Distribute no third-party model weights with NEXUS.

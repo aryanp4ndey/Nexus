@@ -55,6 +55,7 @@ pub struct ChatEngine {
     approved_snapshot: Mutex<Option<ApprovedSnapshot>>,
     next_id: AtomicU64,
     shutting_down: AtomicBool,
+    voice: Mutex<Option<Arc<crate::voice::VoiceEngine>>>,
 }
 
 impl ChatEngine {
@@ -70,7 +71,14 @@ impl ChatEngine {
             approved_snapshot: Mutex::new(None),
             next_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+            voice: Mutex::new(None),
         })
+    }
+
+    pub fn set_voice(&self, voice: Arc<crate::voice::VoiceEngine>) {
+        if let Ok(mut guard) = self.voice.lock() {
+            *guard = Some(voice);
+        }
     }
 
     #[cfg(test)]
@@ -242,6 +250,7 @@ impl ChatEngine {
         let client = Arc::clone(&self.client);
         let active = Arc::clone(&self.active);
         let idle_cvar = Arc::clone(&self.idle_cvar);
+        let voice = self.voice.lock().ok().and_then(|g| g.clone());
         let req_clone = req_id.clone();
 
         tauri::async_runtime::spawn(async move {
@@ -252,6 +261,7 @@ impl ChatEngine {
                 idle_cvar,
                 storage,
                 broker,
+                voice,
                 tid,
                 req_clone,
                 assistant_msg_id,
@@ -266,6 +276,11 @@ impl ChatEngine {
     }
 
     pub fn cancel_chat(&self, request_id: &str) -> Result<(), ChatError> {
+        if let Ok(v) = self.voice.lock() {
+            if let Some(engine) = &*v {
+                let _ = engine.stop();
+            }
+        }
         let guard = self.active.lock().map_err(|_| ChatError::Busy)?;
         if let Some(active) = &*guard {
             if active.request_id == request_id {
@@ -310,6 +325,7 @@ async fn run_generation(
     idle_cvar: Arc<Condvar>,
     storage: Option<Arc<Storage>>,
     broker: Option<Arc<ActionBroker>>,
+    voice: Option<Arc<crate::voice::VoiceEngine>>,
     thread_id: String,
     request_id: String,
     assistant_message_id: String,
@@ -321,6 +337,7 @@ async fn run_generation(
         &client,
         &storage,
         &broker,
+        voice.as_ref(),
         &thread_id,
         &request_id,
         &assistant_message_id,
@@ -356,6 +373,7 @@ async fn stream_loop(
     client: &OllamaClient,
     storage: &Option<Arc<Storage>>,
     broker: &Option<Arc<ActionBroker>>,
+    voice: Option<&Arc<crate::voice::VoiceEngine>>,
     thread_id: &str,
     request_id: &str,
     assistant_message_id: &str,
@@ -403,6 +421,7 @@ async fn stream_loop(
     let mut got_first_chunk = false;
     // A second batch invalidates the entire proposal, even across network chunks.
     let mut candidate = None;
+    let mut speech_stream = voice.and_then(|v| v.begin_speech_stream(Some(thread_id.to_owned())));
 
     let stop = loop {
         if *cancel_rx.borrow() {
@@ -449,6 +468,9 @@ async fn stream_loop(
             match frame {
                 ParsedFrame::Delta(text) => {
                     accumulated.push_str(&text);
+                    if let Some(stream) = speech_stream.as_mut() {
+                        stream.push_delta(&text);
+                    }
                     seq = seq.saturating_add(1);
                     if channel
                         .send(ChatEvent::Delta {
@@ -535,6 +557,9 @@ async fn stream_loop(
                 &accumulated,
                 MessageStatus::Completed,
             );
+            if let Some(stream) = speech_stream.take() {
+                stream.finish();
+            }
             ChatEvent::Completed {
                 request_id: request_id.to_owned(),
                 prompt_tokens,
@@ -544,6 +569,9 @@ async fn stream_loop(
             }
         }
         StreamStop::Cancelled => {
+            if let Some(stream) = speech_stream.take() {
+                stream.cancel();
+            }
             let persisted = finalize_db(
                 storage,
                 assistant_message_id,
@@ -556,6 +584,9 @@ async fn stream_loop(
             }
         }
         StreamStop::Failed(error, message) => {
+            if let Some(stream) = speech_stream.take() {
+                stream.cancel();
+            }
             let status = if accumulated.is_empty() {
                 MessageStatus::Failed
             } else {
@@ -755,6 +786,7 @@ mod tests {
                 &client,
                 &Some(Arc::clone(&storage)),
                 &None,
+                None,
                 "t1",
                 "req-1",
                 "a1",
@@ -791,6 +823,7 @@ mod tests {
                 &client,
                 &Some(Arc::clone(&storage)),
                 &None,
+                None,
                 "t1",
                 "req-2",
                 "a2",
@@ -814,6 +847,7 @@ mod tests {
                 &client,
                 &Some(Arc::clone(&storage)),
                 &None,
+                None,
                 "t1",
                 "req-3",
                 "a1",

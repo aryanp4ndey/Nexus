@@ -19,6 +19,27 @@ vi.mock('../../shared/ipc/actions', () => ({
   requestLaunch: vi.fn(),
   denyProposal: vi.fn(),
 }))
+vi.mock('../../shared/ipc/voice', () => ({
+  getVoiceStatus: vi.fn(async () => ({
+    state: 'idle',
+    threadId: null,
+    inputLevel: 0,
+    elapsedMs: 0,
+    maxDurationMs: 30000,
+    bufferedSamples: 0,
+    speechDetected: false,
+    selectedInputId: null,
+    selectedOutputId: null,
+    ttsEnabled: false,
+    voiceId: 'bm_george',
+    speechRate: 1.0,
+    volume: 0.9,
+    error: null,
+  })),
+  startVoiceRecording: vi.fn(),
+  stopVoice: vi.fn(),
+  transcribeVoice: vi.fn(),
+}))
 vi.mock('../../shared/ipc/storage', () => ({
   listThreads: vi.fn(),
   readThread: vi.fn(),
@@ -250,4 +271,49 @@ it('renders inline action proposal cards and dispatches Review & approve or Deny
   expect(requestLaunch).toHaveBeenCalledWith('prop-1')
   await screen.findByText('dispatched')
   expect(denyProposal).not.toHaveBeenCalled()
+})
+
+it('shows visible recording indicator and memory-only disclosure when voice is recording', async () => {
+  const { Composer } = await import('./Composer')
+  render(
+    <Composer
+      draft=""
+      onEdit={() => {}}
+      onSend={() => {}}
+      onStop={() => {}}
+      generating={false}
+      storageHealthy={true}
+      ollama={null}
+      loadingModels={false}
+      selectedModel="gemma4:12b"
+      onSelectModel={() => {}}
+      onRefreshModels={() => {}}
+      keepAlive="five_minutes"
+      onSelectKeepAlive={() => {}}
+      snapshot={null}
+      onAttachSnapshot={() => {}}
+      onClearSnapshot={() => {}}
+      voice={{
+        state: 'recording',
+        threadId: 't1',
+        inputLevel: 0.25,
+        elapsedMs: 3000,
+        maxDurationMs: 30000,
+        bufferedSamples: 48000,
+        speechDetected: true,
+        selectedInputId: null,
+        selectedOutputId: null,
+        ttsEnabled: false,
+        voiceId: 'bm_george',
+        speechRate: 1.0,
+        volume: 0.9,
+        error: null,
+      }}
+      onToggleVoice={() => {}}
+    />,
+  )
+  expect(screen.getByRole('status').textContent).toContain('Recording (3s / 30s)')
+  expect(screen.getByRole('status').textContent).toContain('Speech detected')
+  expect(screen.getByRole('status').textContent).toContain('Raw audio stays in memory only')
+  expect(screen.getByRole('button', { name: 'Stop voice capture' })).toBeTruthy()
 })
