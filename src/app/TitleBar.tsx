@@ -26,7 +26,7 @@ export function TitleBar({ onError, tray }: { onError: () => void; tray: boolean
       >
         <img src="/nexus.svg" alt="" width="25" draggable={false} />
         <span className="brand">NEXUS</span>
-        <span className="preview">Preview</span>
+        <span className="preview">v1.0.0</span>
       </div>
       {tray && (
         <button

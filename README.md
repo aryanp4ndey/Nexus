@@ -2,7 +2,9 @@
 
 A local-first Windows desktop assistant for inspecting system load, asking a local model for help and opening approved applications from the keyboard.
 
-**v0.9.0 · Local Windows release candidate** · Press **Ctrl+Alt+Space** while NEXUS is running. Monitor local resources, chat with an installed Ollama model and review requests to open Calculator or Notepad. [Setup, upgrade and retention guide](docs/WINDOWS-RC.md) · [Evidence and open checks](PROGRESS.md)
+**v1.0.0 · Accepted local Windows MVP** · Press **Ctrl+Alt+Space** while NEXUS is running. Monitor local resources, chat with an installed Ollama model and review requests to open Calculator or Notepad. [Release notes, setup and retention](docs/RELEASE-1.0.0.md) · [Verification evidence](PROGRESS.md)
+
+All ten MVP milestones are accepted for local use. Installed operation without Ollama is deferred because the shared service could not be isolated safely. The unavailable-service regression tests passed. Fully disconnected operation and fresh-machine compatibility remain unverified. The installer is unsigned and local SQLite data and backups are unencrypted. Public distribution is outside this acceptance.
 
 ## Keyboard and tray
 
@@ -47,7 +49,7 @@ Pop-Location
 pnpm installer
 ```
 
-`pnpm build` produces web assets only. The installer command rebuilds those assets and produces the Windows executable in `src-tauri/target/release/` and a per-user NSIS setup executable in `src-tauri/target/release/bundle/nsis/`. The first build needs network access for uncached dependencies and packaging tools. The unsigned candidate requires WebView2 to be installed separately. Silent install, upgrade and removal passed on disposable Windows profiles. See the [interactive and runtime checks deferred to M10](docs/WINDOWS-RC.md#t9-manual-acceptance).
+`pnpm build` produces web assets only. The installer command rebuilds those assets and produces the Windows executable in `src-tauri/target/release/` and a per-user NSIS setup executable in `src-tauri/target/release/bundle/nsis/`. The first build needs network access for uncached dependencies and packaging tools. The installer requires WebView2 to be installed separately. See the [acceptance matrix and limitations](docs/RELEASE-1.0.0.md#mvp-acceptance-matrix) before relying on this build.
 
 ## MVP scope
 

@@ -1,6 +1,6 @@
 # NEXUS progress
 
-**2026-12-24 · M9 accepted locally (v0.9.0)**. [Installation evidence and four M10 deferrals](#m9-windows-release-candidate). M10 awaits approval.
+**2026-12-24 · NEXUS v1.0.0 accepted locally, M1–M10 complete.** [Final evidence](#m10-final-release-verification) · [Release notes and acceptance matrix](docs/RELEASE-1.0.0.md#mvp-acceptance-matrix).
 
 ## M0 · Planning and assessment
 
@@ -190,6 +190,46 @@ All four cases remain unverified. The user approved moving them to [final packag
 4. Graceful tray shutdown and visual cleanup of the packaged app.
 
 Closeout verified the candidate checksum against the build record, reviewed staged paths and contents, and checked formatting, local links and Git whitespace. Existing suites, benchmarks and installation runs were reused. M10 requires separate authorization.
+
+## M10 final release verification
+
+**2026-12-24 · M10 accepted with one explicit deferral.** Baseline `152b1349a6fd8927d1ec7887b9588445a3978412`. Production diff limited to release version metadata and the title-bar badge. No dependency, permission, schema, identifier or roadmap scope change. No publication or release tag.
+
+### Build and integrity
+
+- Created a fresh index checkout plus the five version-related changes in ignored `test-results/m10-final`. Compared 99 tracked files before and after the build, with no generated binding drift. Reused dependency caches. The subsequent harness edits and documentation do not enter the executable.
+- One final run in `test-results/m10-final.log`. Passed `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm test` (27 passed), `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (45 passed, 3 opt-in library cases and the interactive shortcut fixture ignored) and `pnpm installer` including the production frontend and locked x64 NSIS build. Nonblocking Vite chunk warning above 500 kB.
+- The copied `src-tauri/target/release/bundle/nsis/NEXUS_1.0.0_x64-setup.exe` matched the clean build, 3,567,008 bytes, Authenticode `NotSigned`, SHA-256 `3D627E0E9A5E0E19F95C8F5776FE39EA6A4369C932D635D227E435AAD8A7810C`. Rechecked v0.8.0 and v0.9.0 hashes against M9 after testing. Both unchanged.
+
+### Packaged evidence
+
+Windows 11 Pro x64 10.0.26300.10253, WebView2 159.0.4402.78. Two approved temporary account pairs. Elevated coordination for account and profile management. Standard-user application tests with synthetic data and renderer accessibility enabled. Both coordinator runs returned 1. The logs below are local and ignored. These are test observations, not blanket passes.
+
+- `test-results/m10-0d622330cb.txt`. Interactive setup and in-place v0.9.0 upgrade reached Finish and verified registration and shortcut targets. Live setup and uninstall both returned 2 without disrupting the running app. The scripted reply assertion, two automated menu exits and first uninstall completion assertion were inconclusive. No further automated menu attempts.
+- `test-results/m10-e28eff555b.txt`. Targeted follow-up used silent setup. The operator reported a working reply, palette, Notepad launch and icon removal and clarified that only approval was exercised. The audit query confirmed matching approved intent and accepted dispatch. No denial was recorded or expected for this interaction. Normal exit, zero remaining app windows, shell icon rectangle removal and hotkey release verified. Other test children were terminated only by their own verified process handles after close-to-tray and are excluded from graceful-exit evidence.
+- The harness detected the rendered composer, version and CPU chart, attached a snapshot, stored the synthetic prompt and found two message controls. Its query did not confirm a nonempty completed assistant turn. The query cannot distinguish an absent match from a SQL error. Stop was not reached. The post-reinstall process responded and registered the saved shortcut, but the final UI lookup failed. No cause established. Original log gap labels include an audit assertion that required both denial and approval.
+- Interactive uninstall showed the data-deletion option unchecked, reached Close and exited 0. Registration, binaries and both links cleared. Reinstall restored the synthetic thread, answer, two preferences, policy, audit event, Ctrl+Alt+J and backup SHA-256 `BBD896A85226067138174B11CBF23CF2483CDC0F2FFA06F881B6BD436422CBB7`. Integrity and retention checks passed at all four checkpoints. Verified all four accounts and profile folders gone and no NEXUS processes remaining.
+- Unavailable-service transport coverage retained. Installed no-service and network-disconnected checks blocked by shared loopback and no separate environment. No service or networking changes. Fresh-machine support unverified.
+
+### Security and next gate
+
+Reviewed the release CSP and window-specific permissions, fixed loopback client, proxy and redirect restrictions, System32 target validation, native confirmation, policy and expiry rechecks and durable audit before dispatch. Current regression tests cover authorization failure, recovery and backup integrity. Retained the [M8 security review](#security-and-recovery-review), performance, soak and user-verified Windows evidence. Local storage and backups remain unencrypted, local audit files are mutable and daemon egress remains unverified. No new production privilege or assistant functionality.
+
+### Final packaged follow-up
+
+**2026-12-24 · Targeted pass succeeded.** Ran [Test-Installed.ps1](tests/windows/Test-Installed.ps1) with `-FinalChecks` and [FinalChecks.ps1](tests/windows/FinalChecks.ps1) under one approved temporary standard account. Local log `test-results/m10-c9e44c4712.txt`, coordinator exit 0. Account and profile removal verified. No production changes, rebuild, full suite, benchmarks or soak reruns. The installer SHA-256 remained identical.
+
+- Automated the real native **Deny** button for a System32 Notepad proposal. Verified matching proposed and denied events with `user_declined`. Disabled Notepad in Settings and confirmed the committed policy audit. After restart the same request was denied with `policy_disabled` and no observed prompt. Neither path produced a new Notepad process or an executing or dispatched event.
+- Attached a reviewed metrics snapshot and verified the nonempty completed assistant row. Terminated only the known disposable process during a different in-flight turn. Verified unfinished state on disk and recovery as interrupted in both SQLite and the UI after restart. Deleted that thread via the UI and checked message removal and referential integrity.
+- Uninstalled with retention and reinstalled the unchanged package. Verified version and visible composer, reopened the saved snapshot thread, confirmed its completed answer, absence of the deleted thread, database integrity and zero execution or dispatch records.
+- Reused the accepted M3 hardware comparisons and M8 evidence. Compared `src-tauri/src/monitor` and `src/features/system` with 39032ee and 82b536f. No differences. The sysinfo feature selection and monitor startup are unchanged. M8 to v1.0.0 configuration changes cover version and packaging only.
+- The shared loopback listener is still active and no separate isolated Windows environment is available. No network or Ollama changes. Retain unavailable-service transport coverage. The user explicitly deferred the [installed no-service check](docs/RELEASE-1.0.0.md#deferred-verification). Disconnected and fresh-machine support remain unverified.
+
+### Local MVP closeout · 2026-12-24
+
+The user accepted all ten milestones for local use. Installed operation without Ollama remains deferred and unverified because safe service isolation was unavailable. The passing unavailable-service regression evidence remains separate. Fully disconnected operation and fresh-machine compatibility remain unverified. Unsigned packaging, unencrypted SQLite storage and backups, and the other release limitations were accepted only for local use.
+
+Rechecked the existing installer SHA-256 against the recorded build. Reviewed staged paths and contents, local Markdown links, formatting and Git whitespace. No suites, benchmarks, builds or installation runs were repeated. The nine post-MVP requirements remain unchanged. Publication and further implementation require separate approval.
 
 ## Tracking rule
 

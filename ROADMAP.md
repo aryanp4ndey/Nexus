@@ -2,7 +2,7 @@
 
 The ten days start with implementation. M0 covers the requested planning pass. Each day assumes one focused developer on Windows x64 with an existing local model. Timeboxes are estimates. Record actual results in [PROGRESS.md](PROGRESS.md). Only passing evidence closes a gate.
 
-M1–M9 are accepted locally. [M9 closeout](PROGRESS.md#m9-windows-release-candidate) records four [packaged checks](docs/WINDOWS-RC.md#t9-manual-acceptance) deferred to M10. M10 awaits approval.
+**M1–M10 accepted for the local v1.0.0 MVP on 24 December 2026.** The user explicitly deferred the installed no-Ollama check because safe isolation was unavailable. That check remains unverified. The [acceptance matrix](docs/RELEASE-1.0.0.md#mvp-acceptance-matrix) records the four M9 outcomes and local-use limitations. Public distribution has not been approved.
 
 ## Release promise
 

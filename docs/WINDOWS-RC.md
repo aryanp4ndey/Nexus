@@ -1,6 +1,6 @@
 # NEXUS v0.9.0 · Windows release candidate
 
-For local testing on Windows 11 x64. Silent installation, upgrade and removal passed on two temporary accounts. M9 closed with four checks deferred to M10. The [evidence ledger](../PROGRESS.md#m9-windows-release-candidate) records the build environment, checksum and test scope.
+Historical M9 evidence. See the [v1.0.0 verification record](RELEASE-1.0.0.md#mvp-acceptance-matrix) for current status. For local testing on Windows 11 x64. Silent installation, upgrade and removal passed on two temporary accounts. M9 closed with four checks deferred to M10. The [evidence ledger](../PROGRESS.md#m9-windows-release-candidate) records the build environment, checksum and test scope.
 
 ## Before setup
 

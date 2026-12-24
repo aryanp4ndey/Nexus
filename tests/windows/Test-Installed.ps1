@@ -3,7 +3,9 @@
 param(
     [ValidateSet('A','B')][string]$Case,
     [string]$ExpectedSid,
-    [string]$RunId
+    [string]$RunId,
+    [switch]$FollowUp,
+    [switch]$FinalChecks
 )
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -11,8 +13,8 @@ $admin = ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Pri
 $repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $packages = "$repo\src-tauri\target\release\bundle\nsis"
 $hashes = @{
-    '0.8.0' = 'D7C702ED8DC5155F6485AE907B4C7B2375D19C1BA01C140EEF855E613A45FB05'
     '0.9.0' = '7802C78CE1633DA286B26B6B3FAA8EEBA8ACA4EA7747483DF3B5C1913C013056'
+    '1.0.0' = '3D627E0E9A5E0E19F95C8F5776FE39EA6A4369C932D635D227E435AAD8A7810C'
 }
 function Confirm-Case($ok, $label) {
     if (!$ok) { throw "Failed $label" }
@@ -25,15 +27,17 @@ function Get-Package($version) {
 if (!$Case) {
     Confirm-Case ($admin -and $RunId -cmatch '^[a-f0-9]{10}$') 'approved elevated coordinator and unique run ID'
     foreach ($version in $hashes.Keys) { $null = Get-Package $version }
-    $log = "$repo\test-results\m9-$RunId.txt"
+    $log = "$repo\test-results\m10-$RunId.txt"
     New-Item -ItemType File -Path $log | Out-Null
     function Write-Result($text) { Add-Content -LiteralPath $log -Value $text }
+    $failed = $false
     foreach ($letter in 'A','B') {
-        $name = "NxM9$RunId$letter"
+        if ($FinalChecks -and $letter -eq 'B') { break }
+        $name = "NxM10$RunId$letter"
         $profileDir = "$env:SystemDrive\Users\$name"
         Confirm-Case (!(Test-Path $profileDir) -and !(Get-LocalUser -Name $name -ErrorAction SilentlyContinue)) 'unused account'
         $password = ConvertTo-SecureString ("Aa7!" + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
-        $user = New-LocalUser -Name $name -Password $password -Description "Temporary NEXUS M9 $letter"
+        $user = New-LocalUser -Name $name -Password $password -Description "Temporary NEXUS M10 $letter"
         $finished = $true
         try {
             Write-Result "$letter created $name"
@@ -43,13 +47,24 @@ if (!$Case) {
             }
             $cred = [pscredential]::new("$env:COMPUTERNAME\$name",$password)
             $argsList = "-NoProfile -NonInteractive -File `"$PSCommandPath`" -Case $letter -ExpectedSid $($user.SID.Value) -RunId $RunId"
+            if ($FollowUp -or $FinalChecks) { $argsList += ' -FollowUp' }
+            if ($FinalChecks) { $argsList += ' -FinalChecks' }
             $worker = Start-Process "$PSHOME\powershell.exe" -Credential $cred -LoadUserProfile -WorkingDirectory $env:SystemRoot -ArgumentList $argsList -WindowStyle Hidden -PassThru
-            $finished = $worker.WaitForExit(145000)
+            if (!$FinalChecks -and $letter -eq 'A') {
+                $signal = "$profileDir\m10-ready.txt"
+                for ($j=0; $j -lt 135; $j++) {
+                    if ($worker.WaitForExit(1000)) { break }
+                    if (Test-Path -LiteralPath $signal) { Write-Result 'A ready for manual verification'; break }
+                }
+            }
+            $finished = $worker.WaitForExit(340000)
             Write-Result "$letter worker finished=$finished"
-            $report = "$profileDir\m9-result.txt"
+            $report = "$profileDir\m10-result.txt"
             $lines = @(Get-Content -LiteralPath $report -TotalCount 60)
             $lines | ForEach-Object { Write-Result "$letter $_" }
-            Confirm-Case ($finished -and $lines[-1] -eq 'script complete' -and !($lines -match 'acquired=False|free=False')) 'worker completion and hotkeys'
+            if (!$finished -or $lines[-1] -ne 'script complete' -or ($lines -match 'acquired=False|free=False| gap ')) {
+                $failed = $true
+            }
         } catch {
             Write-Result "$letter coordinator error $($_.Exception.Message)"
             throw
@@ -69,13 +84,14 @@ if (!$Case) {
             Write-Result "$letter temporary account removed"
         }
     }
+    if ($failed) { throw 'Review incomplete packaged evidence' }
     return
 }
 
-Confirm-Case (!$admin -and $identity.User.Value -eq $ExpectedSid -and $RunId -cmatch '^[a-f0-9]{10}$' -and $identity.Name -eq "$env:COMPUTERNAME\NxM9$RunId$Case") 'isolated standard user'
+Confirm-Case (!$admin -and $identity.User.Value -eq $ExpectedSid -and $RunId -cmatch '^[a-f0-9]{10}$' -and $identity.Name -eq "$env:COMPUTERNAME\NxM10$RunId$Case") 'isolated standard user'
 $homePath = [Environment]::GetFolderPath('UserProfile')
-Confirm-Case ($homePath -eq "$env:SystemDrive\Users\NxM9$RunId$Case") 'profile root'
-function Write-Check($line) { Add-Content -LiteralPath "$homePath\m9-result.txt" -Value $line }
+Confirm-Case ($homePath -eq "$env:SystemDrive\Users\NxM10$RunId$Case") 'profile root'
+function Write-Check($line) { Add-Content -LiteralPath "$homePath\m10-result.txt" -Value $line }
 try {
     $env:USERPROFILE = $homePath
     $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
@@ -103,7 +119,7 @@ try {
     Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
-public static class M9Native {
+public static class M10Native {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
     public static bool Free(uint vk) {
@@ -124,6 +140,7 @@ public static class M9Native {
     }
 }
 "@
+    . "$PSScriptRoot\PackagedUI.ps1"
     function Invoke-Setup($file,$options,$expected) {
         $proc = Start-Process -FilePath $file -ArgumentList $options -PassThru
         Confirm-Case ($proc.WaitForExit(25000)) 'installer timeout'
@@ -131,7 +148,10 @@ public static class M9Native {
         Confirm-Case ($proc.ExitCode -eq $expected) 'NSIS status'
     }
     function Install-Candidate($version) {
-        Invoke-Setup (Get-Package $version) '/S' 0
+        if (!$FollowUp -and $version -eq '1.0.0' -and !$script:wizardDone) {
+            $script:wizardDone = $true
+            Invoke-Wizard (Get-Package $version)
+        } else { Invoke-Setup (Get-Package $version) '/S' 0 }
         Confirm-Case ((Get-Item $exe).VersionInfo.ProductVersion -eq $version -and (Get-ItemPropertyValue $entry DisplayVersion) -eq $version -and (Test-Path $un)) 'registration'
         $shell = New-Object -ComObject WScript.Shell
         foreach ($link in $links) {
@@ -140,7 +160,8 @@ public static class M9Native {
         Write-Check "$version registered, Start and desktop targets verified"
     }
     function Test-Launch([int]$key,[switch]$Guard) {
-        $available = [M9Native]::Free($key)
+        $available = [M10Native]::Free($key)
+        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--force-renderer-accessibility'
         $app = Start-Process $exe -PassThru
         try {
             for ($i=0; $i -lt 40; $i++) {
@@ -151,13 +172,21 @@ public static class M9Native {
             Start-Sleep 2
             $app.Refresh()
             Confirm-Case (!$app.HasExited -and $app.MainWindowHandle -ne 0 -and $app.Responding -and (Test-Path $db)) 'responsive window and storage'
-            Write-Check "responsive window, DB, hotkey $key acquired=$($available -and ![M9Native]::Free($key))"
-            if ($Guard) {
+            Write-Check "responsive window, DB, hotkey $key acquired=$($available -and ![M10Native]::Free($key))"
+            if ($Guard -and !$FollowUp) {
                 $before = (Get-FileHash $exe).Hash
-                Invoke-Setup (Get-Package '0.9.0') '/S' 2
+                Invoke-Setup (Get-Package '1.0.0') '/S' 2
                 Invoke-Setup $un "/S _?=$dir" 2
                 Confirm-Case (!$app.HasExited -and $app.Responding -and (Get-FileHash $exe).Hash -eq $before -and (Test-Path $entry)) 'running instance survived'
                 Write-Check 'running app survived both guards'
+            }
+            if ((Get-Item $exe).VersionInfo.ProductVersion -eq '1.0.0') {
+                try { Test-Workspace $app -Chat:$Guard }
+                catch { Write-Check "workspace gap $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)" }
+                if ($Guard) {
+                    try { Exit-Workspace $app }
+                    catch { Write-Check "exit gap $($_.InvocationInfo.ScriptLineNumber) $($_.Exception.Message)" }
+                }
             }
         } finally {
             if (!$app.HasExited) {
@@ -171,12 +200,12 @@ public static class M9Native {
                 Confirm-Case ($app.WaitForExit(5000)) 'test child exited'
             }
         }
-        Confirm-Case (!$available -or [M9Native]::Free($key)) 'hotkey release'
-        Write-Check "process gone, hotkey free=$([M9Native]::Free($key))"
+        Confirm-Case (!$available -or [M10Native]::Free($key)) 'hotkey release'
+        Write-Check "process gone, hotkey free=$([M10Native]::Free($key))"
     }
     function Invoke-FixtureSql($sql) {
         Confirm-Case (Test-Path $db) 'existing test database'
-        $rc = [M9Native]::Exec($db,$sql)
+        $rc = [M10Native]::Exec($db,$sql)
         Confirm-Case ($rc -eq 0) "fixture SQL ($rc)"
     }
     function Test-Retention {
@@ -194,11 +223,17 @@ INSERT INTO ok SELECT
 "@
         Write-Check 'DB integrity, thread, messages, settings, policy, audit, backup hash and shortcut retained'
     }
+    if ($FinalChecks) {
+        . "$PSScriptRoot\FinalChecks.ps1"
+        Invoke-FinalChecks
+        Write-Check 'script complete'
+        return
+    }
     if ($Case -eq 'A') {
-        Install-Candidate '0.9.0'
+        Install-Candidate '1.0.0'
         Test-Launch 32 -Guard
     } else {
-        Install-Candidate '0.8.0'
+        Install-Candidate '0.9.0'
         Test-Launch 32
         $null = [IO.Directory]::CreateDirectory($prefs)
         [IO.File]::WriteAllText($shortcut,'Ctrl+Alt+J')
@@ -218,17 +253,18 @@ VACUUM INTO '$backup';
         $digest = (Get-FileHash $backup).Hash
         Write-Check "synthetic backup $digest"
         Test-Retention
-        Install-Candidate '0.9.0'
+        Install-Candidate '1.0.0'
         Test-Launch 74
         Test-Retention
     }
-    Invoke-Setup $un '/S' 0
+    if ($Case -eq 'B') { Invoke-Wizard $un -Remove }
+    else { Invoke-Setup $un '/S' 0 }
     for ($i=0; $i -lt 40 -and ((Test-Path $entry) -or (Test-Path $un)); $i++) { Start-Sleep -Milliseconds 250 }
     foreach ($path in (@($entry,$exe,$un) + $links)) { Confirm-Case (!(Test-Path $path)) 'uninstall cleanup' }
     Write-Check 'registration, binaries, Start and desktop links removed'
     if ($Case -eq 'B') {
         Test-Retention
-        Install-Candidate '0.9.0'
+        Install-Candidate '1.0.0'
         Test-Launch 74
         Test-Retention
     }
